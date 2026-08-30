@@ -8,7 +8,8 @@ use bootloader_api::config::Mapping;
 use bootloader_api::info::{MemoryRegionKind, PixelFormat as BootPixelFormat};
 use console_module::{FramebufferConfig, PixelFormat};
 use module_api::{
-    CommandOutput, ModuleConfiguration, ModuleRegistration, RuntimeInfo, SystemMetrics,
+    Capability, CommandOutput, ModuleConfiguration, ModuleRegistration, RuntimeInfo, ShellCommand,
+    SystemMetrics,
 };
 
 pub use bootloader_api::{BootInfo, BootloaderConfig, entry_point};
@@ -29,6 +30,20 @@ pub const fn bootloader_config(kernel_stack_size: u64) -> BootloaderConfig {
 /// boot-image builder selects UEFI firmware semantics.
 pub const BOOTLOADER_CONFIG: BootloaderConfig = bootloader_config(DEFAULT_KERNEL_STACK_BYTES);
 
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExpectedModuleContract {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub kind: &'static str,
+    pub phase: &'static str,
+    pub dependencies: &'static [&'static str],
+    pub optional_dependencies: &'static [&'static str],
+    pub provides: &'static [&'static str],
+    pub requires: &'static [&'static str],
+    pub commands: &'static [&'static str],
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KernelConfig {
     pub os_name: &'static str,
@@ -47,6 +62,7 @@ pub struct KernelConfig {
     pub kernel_features: &'static [&'static str],
     pub timer_frequency_hz: u32,
     pub keyboard_queue_capacity: usize,
+    pub expected_module_contracts: &'static [ExpectedModuleContract],
     pub module_configurations: &'static [ModuleConfiguration],
     /// Each entry can be one command or a newline-delimited shell script.
     pub smoke_commands: &'static [&'static str],
@@ -71,6 +87,7 @@ impl KernelConfig {
         kernel_features: &[],
         timer_frequency_hz: 100,
         keyboard_queue_capacity: 256,
+        expected_module_contracts: &[],
         module_configurations: &[],
         smoke_commands: &[],
         exit_after_smoke: false,
@@ -147,6 +164,13 @@ fn install_and_initialize(
     config: &KernelConfig,
     registrations: &'static [&'static ModuleRegistration],
 ) {
+    if let Err(reason) =
+        validate_registration_contracts(config.expected_module_contracts, registrations)
+    {
+        fatal_boot(format_args!(
+            "module registration differs from generated manifest: {reason}"
+        ));
+    }
     if let Err(reason) = validate_registration_order(registrations) {
         fatal_boot(format_args!("invalid generated module registry: {reason}"));
     }
@@ -385,13 +409,169 @@ fn validate_registration_order(registrations: &[&ModuleRegistration]) -> Result<
                     .metadata
                     .provides
                     .iter()
-                    .any(|provided| provided == capability)
+                    .any(|provided| provided.as_str() == capability.as_str())
             }) {
                 return Err("required capability has no earlier provider");
             }
         }
     }
     Ok(())
+}
+
+fn validate_registration_contracts(
+    expected: &[ExpectedModuleContract],
+    registrations: &[&ModuleRegistration],
+) -> Result<(), &'static str> {
+    if expected.iter().enumerate().any(|(index, contract)| {
+        expected[..index]
+            .iter()
+            .any(|prior| prior.name == contract.name)
+    }) {
+        return Err("duplicate module name in generated manifest");
+    }
+    if registrations
+        .iter()
+        .enumerate()
+        .any(|(index, registration)| {
+            registrations[..index]
+                .iter()
+                .any(|prior| prior.metadata.name == registration.metadata.name)
+        })
+    {
+        return Err("duplicate module name in registration list");
+    }
+    for contract in expected {
+        validate_expected_contract_lists(contract)?;
+    }
+    if expected.len() != registrations.len() {
+        return Err("module count mismatch");
+    }
+    if !expected.iter().all(|contract| {
+        registrations
+            .iter()
+            .any(|registration| registration.metadata.name == contract.name)
+    }) {
+        return Err("module identity mismatch");
+    }
+
+    for (contract, registration) in expected.iter().zip(registrations) {
+        let metadata = &registration.metadata;
+        if contract.name != metadata.name {
+            return Err("module order mismatch");
+        }
+        if contract.version != metadata.version {
+            return Err("module version mismatch");
+        }
+        if contract.kind != metadata.kind.as_str() {
+            return Err("module kind mismatch");
+        }
+        if contract.phase != metadata.phase.as_str() {
+            return Err("module phase mismatch");
+        }
+        let commands = (registration.commands)();
+        validate_registration_lists(registration, commands)?;
+        if !same_string_set(contract.dependencies, metadata.dependencies) {
+            return Err("required dependency mismatch");
+        }
+        if !same_string_set(
+            contract.optional_dependencies,
+            metadata.optional_dependencies,
+        ) {
+            return Err("optional dependency mismatch");
+        }
+        if !same_capability_name_set(contract.provides, metadata.provides) {
+            return Err("provided capability mismatch");
+        }
+        if !same_capability_name_set(contract.requires, metadata.requires) {
+            return Err("required capability mismatch");
+        }
+        if !same_command_name_set(contract.commands, commands) {
+            return Err("command mismatch");
+        }
+    }
+    Ok(())
+}
+
+fn validate_expected_contract_lists(contract: &ExpectedModuleContract) -> Result<(), &'static str> {
+    if has_duplicate_strings(contract.dependencies) {
+        return Err("duplicate required dependency in generated manifest");
+    }
+    if has_duplicate_strings(contract.optional_dependencies) {
+        return Err("duplicate optional dependency in generated manifest");
+    }
+    if has_duplicate_strings(contract.provides) {
+        return Err("duplicate provided capability in generated manifest");
+    }
+    if has_duplicate_strings(contract.requires) {
+        return Err("duplicate required capability in generated manifest");
+    }
+    if has_duplicate_strings(contract.commands) {
+        return Err("duplicate command in generated manifest");
+    }
+    Ok(())
+}
+
+fn validate_registration_lists(
+    registration: &ModuleRegistration,
+    commands: &[ShellCommand],
+) -> Result<(), &'static str> {
+    if has_duplicate_strings(registration.metadata.dependencies) {
+        return Err("duplicate required dependency in module registration");
+    }
+    if has_duplicate_strings(registration.metadata.optional_dependencies) {
+        return Err("duplicate optional dependency in module registration");
+    }
+    if has_duplicate_capability_names(registration.metadata.provides) {
+        return Err("duplicate provided capability in module registration");
+    }
+    if has_duplicate_capability_names(registration.metadata.requires) {
+        return Err("duplicate required capability in module registration");
+    }
+    if has_duplicate_command_names(commands) {
+        return Err("duplicate command in module registration");
+    }
+    Ok(())
+}
+
+fn has_duplicate_strings(values: &[&str]) -> bool {
+    values
+        .iter()
+        .enumerate()
+        .any(|(index, value)| values[..index].contains(value))
+}
+
+fn has_duplicate_capability_names(capabilities: &[Capability]) -> bool {
+    capabilities.iter().enumerate().any(|(index, capability)| {
+        capabilities[..index]
+            .iter()
+            .any(|prior| prior.as_str() == capability.as_str())
+    })
+}
+
+fn has_duplicate_command_names(commands: &[ShellCommand]) -> bool {
+    commands.iter().enumerate().any(|(index, command)| {
+        commands[..index]
+            .iter()
+            .any(|prior| prior.name == command.name)
+    })
+}
+
+fn same_string_set(expected: &[&str], actual: &[&str]) -> bool {
+    expected.len() == actual.len() && expected.iter().all(|value| actual.contains(value))
+}
+
+fn same_capability_name_set(expected: &[&str], actual: &[Capability]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .all(|name| actual.iter().any(|capability| capability.as_str() == *name))
+}
+
+fn same_command_name_set(expected: &[&str], actual: &[ShellCommand]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .all(|name| actual.iter().any(|command| command.name == *name))
 }
 
 fn has_module(registrations: &[&ModuleRegistration], name: &str) -> bool {
@@ -689,13 +869,13 @@ fn allocation_error(layout: core::alloc::Layout) -> ! {
 #[cfg(test)]
 mod tests {
     use module_api::{
-        Capability, InitPhase, ModuleKind, ModuleMetadata, ModuleRegistration, ModuleResult,
-        ShellCommand,
+        Capability, CommandResult, InitPhase, ModuleKind, ModuleMetadata, ModuleRegistration,
+        ModuleResult, ShellCommand,
     };
 
     use super::{
-        FW_CFG_FILE_ENTRY_BYTES, SMOKE_FW_CFG_NAME, has_module, smoke_fw_cfg_selector,
-        validate_registration_order,
+        ExpectedModuleContract, FW_CFG_FILE_ENTRY_BYTES, SMOKE_FW_CFG_NAME, has_module,
+        smoke_fw_cfg_selector, validate_registration_contracts, validate_registration_order,
     };
 
     #[test]
@@ -723,6 +903,66 @@ mod tests {
         &[]
     }
 
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "CommandHandler requires CommandResult"
+    )]
+    fn command_handler(
+        _arguments: &[&str],
+        _output: &mut dyn module_api::CommandOutput,
+    ) -> CommandResult {
+        Ok(())
+    }
+
+    const LATE_COMMANDS: [ShellCommand; 2] = [
+        ShellCommand {
+            name: "late",
+            usage: "late",
+            description: "test",
+            handler: command_handler,
+        },
+        ShellCommand {
+            name: "late-status",
+            usage: "late-status",
+            description: "test",
+            handler: command_handler,
+        },
+    ];
+
+    fn late_commands() -> &'static [ShellCommand] {
+        &LATE_COMMANDS
+    }
+
+    const PARTIAL_COMMANDS: [ShellCommand; 1] = [ShellCommand {
+        name: "late",
+        usage: "late",
+        description: "test",
+        handler: command_handler,
+    }];
+
+    fn partial_commands() -> &'static [ShellCommand] {
+        &PARTIAL_COMMANDS
+    }
+
+    const DUPLICATE_COMMANDS: [ShellCommand; 2] = [
+        ShellCommand {
+            name: "late",
+            usage: "late",
+            description: "test",
+            handler: command_handler,
+        },
+        ShellCommand {
+            name: "late",
+            usage: "late --verbose",
+            description: "duplicate test",
+            handler: command_handler,
+        },
+    ];
+
+    fn duplicate_commands() -> &'static [ShellCommand] {
+        &DUPLICATE_COMMANDS
+    }
+
     const EARLY: ModuleRegistration = ModuleRegistration {
         metadata: ModuleMetadata {
             name: "early",
@@ -731,7 +971,10 @@ mod tests {
             kind: ModuleKind::KernelService,
             dependencies: &[],
             optional_dependencies: &[],
-            provides: &[Capability::Custom("test.early")],
+            provides: &[
+                Capability::Custom("test.early"),
+                Capability::Custom("test.bootstrap"),
+            ],
             requires: &[],
             phase: InitPhase::EarlyBoot,
             configuration_schema: "none",
@@ -746,14 +989,44 @@ mod tests {
             description: "test",
             kind: ModuleKind::KernelService,
             dependencies: &["early"],
-            optional_dependencies: &[],
-            provides: &[Capability::Custom("test.late")],
-            requires: &[Capability::Custom("test.early")],
+            optional_dependencies: &["optional-a", "optional-b"],
+            provides: &[
+                Capability::Custom("test.late"),
+                Capability::Custom("test.shared"),
+            ],
+            requires: &[
+                Capability::Custom("test.early"),
+                Capability::Custom("test.bootstrap"),
+            ],
             phase: InitPhase::MemoryReady,
             configuration_schema: "none",
         },
         init,
-        commands,
+        commands: late_commands,
+    };
+
+    const EXPECTED_EARLY: ExpectedModuleContract = ExpectedModuleContract {
+        name: "early",
+        version: "1",
+        kind: "kernel-service",
+        phase: "early-boot",
+        dependencies: &[],
+        optional_dependencies: &[],
+        provides: &["test.bootstrap", "test.early"],
+        requires: &[],
+        commands: &[],
+    };
+
+    const EXPECTED_LATE: ExpectedModuleContract = ExpectedModuleContract {
+        name: "late",
+        version: "1",
+        kind: "kernel-service",
+        phase: "memory-ready",
+        dependencies: &["early"],
+        optional_dependencies: &["optional-b", "optional-a"],
+        provides: &["test.shared", "test.late"],
+        requires: &["test.bootstrap", "test.early"],
+        commands: &["late-status", "late"],
     };
     const MISSING_CAPABILITY: ModuleRegistration = ModuleRegistration {
         metadata: ModuleMetadata {
@@ -777,6 +1050,340 @@ mod tests {
         let modules = [&EARLY, &LATE];
         assert_eq!(validate_registration_order(&modules), Ok(()));
         assert!(has_module(&modules, "late"));
+
+        let named_provider = ModuleRegistration {
+            metadata: ModuleMetadata {
+                provides: &[Capability::ConsoleOutput],
+                ..EARLY.metadata
+            },
+            ..EARLY
+        };
+        let named_consumer = ModuleRegistration {
+            metadata: ModuleMetadata {
+                requires: &[Capability::Custom("console.output")],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_order(&[&named_provider, &named_consumer]),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn accepts_matching_generated_contract_with_unordered_sets() {
+        let expected = [EXPECTED_EARLY, EXPECTED_LATE];
+        let registrations = [&EARLY, &LATE];
+        assert_eq!(
+            validate_registration_contracts(&expected, &registrations),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn rejects_identity_and_version_drift() {
+        let renamed = ModuleRegistration {
+            metadata: ModuleMetadata {
+                name: "renamed",
+                ..EARLY.metadata
+            },
+            ..EARLY
+        };
+        assert_eq!(
+            validate_registration_contracts(&[EXPECTED_EARLY, EXPECTED_LATE], &[&renamed, &LATE]),
+            Err("module identity mismatch")
+        );
+
+        let wrong_version = ModuleRegistration {
+            metadata: ModuleMetadata {
+                version: "2",
+                ..EARLY.metadata
+            },
+            ..EARLY
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&wrong_version, &LATE]
+            ),
+            Err("module version mismatch")
+        );
+    }
+
+    #[test]
+    fn rejects_kind_and_phase_drift() {
+        let wrong_kind = ModuleRegistration {
+            metadata: ModuleMetadata {
+                kind: ModuleKind::Driver,
+                ..EARLY.metadata
+            },
+            ..EARLY
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&wrong_kind, &LATE]
+            ),
+            Err("module kind mismatch")
+        );
+
+        let wrong_phase = ModuleRegistration {
+            metadata: ModuleMetadata {
+                phase: InitPhase::InterruptsReady,
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &wrong_phase]
+            ),
+            Err("module phase mismatch")
+        );
+    }
+
+    #[test]
+    fn rejects_required_and_optional_dependency_drift() {
+        let required_drift = ModuleRegistration {
+            metadata: ModuleMetadata {
+                dependencies: &[],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &required_drift]
+            ),
+            Err("required dependency mismatch")
+        );
+
+        let optional_drift = ModuleRegistration {
+            metadata: ModuleMetadata {
+                optional_dependencies: &["optional-a"],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &optional_drift]
+            ),
+            Err("optional dependency mismatch")
+        );
+    }
+
+    #[test]
+    fn rejects_provided_and_required_capability_drift() {
+        let provided_drift = ModuleRegistration {
+            metadata: ModuleMetadata {
+                provides: &[Capability::Custom("test.late")],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &provided_drift]
+            ),
+            Err("provided capability mismatch")
+        );
+
+        let required_drift = ModuleRegistration {
+            metadata: ModuleMetadata {
+                requires: &[Capability::Custom("test.early")],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &required_drift]
+            ),
+            Err("required capability mismatch")
+        );
+    }
+
+    #[test]
+    fn rejects_command_drift() {
+        let command_drift = ModuleRegistration {
+            commands: partial_commands,
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &command_drift]
+            ),
+            Err("command mismatch")
+        );
+    }
+
+    #[test]
+    fn rejects_module_count_order_and_name_duplicates() {
+        assert_eq!(
+            validate_registration_contracts(&[EXPECTED_EARLY, EXPECTED_LATE], &[&EARLY]),
+            Err("module count mismatch")
+        );
+        assert_eq!(
+            validate_registration_contracts(&[EXPECTED_EARLY, EXPECTED_LATE], &[&LATE, &EARLY]),
+            Err("module order mismatch")
+        );
+        assert_eq!(
+            validate_registration_contracts(&[EXPECTED_EARLY, EXPECTED_EARLY], &[&EARLY, &LATE]),
+            Err("duplicate module name in generated manifest")
+        );
+        assert_eq!(
+            validate_registration_contracts(&[EXPECTED_EARLY, EXPECTED_LATE], &[&EARLY, &EARLY]),
+            Err("duplicate module name in registration list")
+        );
+    }
+
+    #[test]
+    fn rejects_duplicates_in_generated_contract_sets() {
+        let duplicate_required_dependency = ExpectedModuleContract {
+            dependencies: &["early", "early"],
+            ..EXPECTED_LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, duplicate_required_dependency],
+                &[&EARLY, &LATE]
+            ),
+            Err("duplicate required dependency in generated manifest")
+        );
+
+        let duplicate_optional_dependency = ExpectedModuleContract {
+            optional_dependencies: &["optional-a", "optional-a"],
+            ..EXPECTED_LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, duplicate_optional_dependency],
+                &[&EARLY, &LATE]
+            ),
+            Err("duplicate optional dependency in generated manifest")
+        );
+
+        let duplicate_provided_capability = ExpectedModuleContract {
+            provides: &["test.late", "test.late"],
+            ..EXPECTED_LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, duplicate_provided_capability],
+                &[&EARLY, &LATE]
+            ),
+            Err("duplicate provided capability in generated manifest")
+        );
+
+        let duplicate_required_capability = ExpectedModuleContract {
+            requires: &["test.early", "test.early"],
+            ..EXPECTED_LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, duplicate_required_capability],
+                &[&EARLY, &LATE]
+            ),
+            Err("duplicate required capability in generated manifest")
+        );
+
+        let duplicate_command = ExpectedModuleContract {
+            commands: &["late", "late"],
+            ..EXPECTED_LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(&[EXPECTED_EARLY, duplicate_command], &[&EARLY, &LATE]),
+            Err("duplicate command in generated manifest")
+        );
+    }
+
+    #[test]
+    fn rejects_duplicates_in_registration_sets() {
+        let duplicate_required_dependency = ModuleRegistration {
+            metadata: ModuleMetadata {
+                dependencies: &["early", "early"],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &duplicate_required_dependency]
+            ),
+            Err("duplicate required dependency in module registration")
+        );
+
+        let duplicate_optional_dependency = ModuleRegistration {
+            metadata: ModuleMetadata {
+                optional_dependencies: &["optional-a", "optional-a"],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &duplicate_optional_dependency]
+            ),
+            Err("duplicate optional dependency in module registration")
+        );
+
+        let duplicate_provided_capability = ModuleRegistration {
+            metadata: ModuleMetadata {
+                provides: &[
+                    Capability::ConsoleOutput,
+                    Capability::Custom("console.output"),
+                ],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &duplicate_provided_capability]
+            ),
+            Err("duplicate provided capability in module registration")
+        );
+
+        let duplicate_required_capability = ModuleRegistration {
+            metadata: ModuleMetadata {
+                requires: &[
+                    Capability::Custom("test.early"),
+                    Capability::Custom("test.early"),
+                ],
+                ..LATE.metadata
+            },
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &duplicate_required_capability]
+            ),
+            Err("duplicate required capability in module registration")
+        );
+
+        let duplicate_command = ModuleRegistration {
+            commands: duplicate_commands,
+            ..LATE
+        };
+        assert_eq!(
+            validate_registration_contracts(
+                &[EXPECTED_EARLY, EXPECTED_LATE],
+                &[&EARLY, &duplicate_command]
+            ),
+            Err("duplicate command in module registration")
+        );
     }
 
     #[test]

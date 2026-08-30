@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use custom_os_config::SUPPORTED_KERNEL_FEATURES;
+use custom_os_config::{ModuleKind, SUPPORTED_KERNEL_FEATURES};
 use custom_os_image_builder::{create_uefi_image, validate_kernel_elf};
+use custom_os_module_package::LockedModuleSource;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -18,6 +19,7 @@ pub const TOOLCHAIN: &str = "nightly-2026-07-20";
 pub const TARGET: &str = "x86_64-unknown-none";
 const ARTIFACT_SCHEMA: u32 = 2;
 const CARGO_LOCK_ARTIFACT: &str = "generated-kernel-Cargo.lock";
+const SUPPORTED_TARGET_FEATURES: &[&str] = &["fxsr", "x87"];
 
 #[derive(Clone, Debug)]
 pub(crate) struct BuildOutput {
@@ -250,16 +252,52 @@ fn render_kernel_manifest(project: &Project) -> Result<String, String> {
             .get(name)
             .ok_or_else(|| format!("resolved module `{name}` is absent from the catalog"))?;
         let implementation = &loaded.manifest.implementation;
+        validate_target_features(name, &implementation.target_features)?;
         let alias = registration_crate(implementation);
         if !aliases.insert(alias.clone()) {
             return Err(format!("duplicate generated Rust crate name `{alias}`"));
         }
         let crate_directory = resolve_crate_directory(project, loaded)?;
+        let features = implementation
+            .features
+            .iter()
+            .chain(
+                project
+                    .config
+                    .modules
+                    .features
+                    .get(name)
+                    .into_iter()
+                    .flatten(),
+            )
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|feature| rust_string(feature))
+            .collect::<Vec<_>>()
+            .join(", ");
         writeln!(
             output,
-            "{alias} = {{ package = {}, path = {} }}",
+            "{alias} = {{ package = {}, path = {}, default-features = {}, features = [{features}] }}",
             toml_string(Path::new(&implementation.package)),
             toml_string(&crate_directory),
+            implementation.default_features,
+        )
+        .expect("writing to a String cannot fail");
+    }
+    if project
+        .resolved_sources
+        .values()
+        .any(|source| source.external)
+    {
+        let module_sdk = linked_framework_directory(
+            project,
+            Path::new("crates/module-sdk"),
+            "module SDK crate",
+        )?;
+        write!(
+            output,
+            "\n[patch.crates-io]\ncustom-os-module-sdk = {{ path = {} }}\n",
+            toml_string(&module_sdk),
         )
         .expect("writing to a String cannot fail");
     }
@@ -287,6 +325,7 @@ fn render_entry(project: &Project) -> Result<String, String> {
         };
         writeln!(registrations, "    &{registration},").expect("writing to a String cannot fail");
     }
+    let expected_module_contracts = render_expected_module_contracts(project)?;
     let execute_smoke = project.config.tests.exit_after_smoke;
     let mut smoke_commands = String::new();
     for command in &project.config.tests.smoke_commands {
@@ -346,7 +385,7 @@ fn render_entry(project: &Project) -> Result<String, String> {
         physical_limit.map_or_else(|| "None".into(), |value| format!("Some({value})"));
 
     Ok(format!(
-        "use custom_os_kernel_core::{{BootInfo, KernelConfig, entry_point}};\nuse module_api::{{ModuleConfiguration, ModuleRegistration}};\n\nstatic MODULES: &[&ModuleRegistration] = &[\n{registrations}];\nstatic MODULE_CONFIGURATIONS: &[ModuleConfiguration] = &[\n{module_configurations}];\nstatic KERNEL_FEATURES: &[&str] = &[\n{kernel_features}];\nstatic SMOKE_COMMANDS: &[&str] = &[\n{smoke_commands}];\nconst BOOTLOADER_CONFIG: custom_os_kernel_core::BootloaderConfig =\n    custom_os_kernel_core::bootloader_config({stack_bytes});\n\nfn kernel_main(boot_info: &'static mut BootInfo) -> ! {{\n    custom_os_kernel_core::boot(\n        boot_info,\n        KernelConfig {{\n            os_name: {},\n            version: {},\n            vendor: {},\n            profile: {},\n            banner: {},\n            prompt: {},\n            default_command: {},\n            log_level: {},\n            log_serial: {},\n            log_console: {},\n            heap_bytes: {heap_bytes},\n            heap_max_bytes: {heap_max_bytes},\n            physical_memory_limit_bytes: {physical_limit},\n            kernel_features: KERNEL_FEATURES,\n            timer_frequency_hz: {timer_frequency},\n            keyboard_queue_capacity: {keyboard_capacity},\n            module_configurations: MODULE_CONFIGURATIONS,\n            smoke_commands: SMOKE_COMMANDS,\n            exit_after_smoke: {execute_smoke},\n        }},\n        MODULES,\n    )\n}}\n\nentry_point!(kernel_main, config = &BOOTLOADER_CONFIG);\n",
+        "use custom_os_kernel_core::{{BootInfo, ExpectedModuleContract, KernelConfig, entry_point}};\nuse module_api::{{ModuleConfiguration, ModuleRegistration}};\n\nstatic MODULES: &[&ModuleRegistration] = &[\n{registrations}];\nstatic EXPECTED_MODULE_CONTRACTS: &[ExpectedModuleContract] = &[\n{expected_module_contracts}];\nstatic MODULE_CONFIGURATIONS: &[ModuleConfiguration] = &[\n{module_configurations}];\nstatic KERNEL_FEATURES: &[&str] = &[\n{kernel_features}];\nstatic SMOKE_COMMANDS: &[&str] = &[\n{smoke_commands}];\nconst BOOTLOADER_CONFIG: custom_os_kernel_core::BootloaderConfig =\n    custom_os_kernel_core::bootloader_config({stack_bytes});\n\nfn kernel_main(boot_info: &'static mut BootInfo) -> ! {{\n    custom_os_kernel_core::boot(\n        boot_info,\n        KernelConfig {{\n            os_name: {},\n            version: {},\n            vendor: {},\n            profile: {},\n            banner: {},\n            prompt: {},\n            default_command: {},\n            log_level: {},\n            log_serial: {},\n            log_console: {},\n            heap_bytes: {heap_bytes},\n            heap_max_bytes: {heap_max_bytes},\n            physical_memory_limit_bytes: {physical_limit},\n            kernel_features: KERNEL_FEATURES,\n            timer_frequency_hz: {timer_frequency},\n            keyboard_queue_capacity: {keyboard_capacity},\n            expected_module_contracts: EXPECTED_MODULE_CONTRACTS,\n            module_configurations: MODULE_CONFIGURATIONS,\n            smoke_commands: SMOKE_COMMANDS,\n            exit_after_smoke: {execute_smoke},\n        }},\n        MODULES,\n    )\n}}\n\nentry_point!(kernel_main, config = &BOOTLOADER_CONFIG);\n",
         rust_string(&project.config.os.name),
         rust_string(&project.config.os.version),
         rust_string(&project.config.os.vendor),
@@ -488,6 +527,32 @@ fn resolve_crate_directory(
     project: &Project,
     loaded: &custom_os_config::LoadedModule,
 ) -> Result<PathBuf, String> {
+    if let Some(source) = project.resolved_sources.get(&loaded.manifest.name) {
+        return match &source.locked_source {
+            LockedModuleSource::BuiltIn { .. } => {
+                let relative = source
+                    .crate_root
+                    .strip_prefix(&project.framework_root)
+                    .map_err(|_| {
+                        format!(
+                            "built-in module `{}` crate escaped the framework root",
+                            loaded.manifest.name
+                        )
+                    })?;
+                linked_framework_directory(
+                    project,
+                    relative,
+                    &format!("module `{}` crate", loaded.manifest.name),
+                )
+            }
+            LockedModuleSource::Path { .. } | LockedModuleSource::Git { .. } => {
+                canonical_directory(
+                    &source.crate_root,
+                    &format!("module `{}` crate", loaded.manifest.name),
+                )
+            }
+        };
+    }
     let declared = &loaded.manifest.crate_path;
     let candidate = if declared == Path::new(".") {
         loaded.module_dir().to_path_buf()
@@ -508,6 +573,19 @@ fn resolve_crate_directory(
         &format!("module `{}` crate", loaded.manifest.name),
     )?;
     Ok(candidate)
+}
+
+fn validate_target_features(module: &str, features: &[String]) -> Result<(), String> {
+    if let Some(unsupported) = features
+        .iter()
+        .find(|feature| !SUPPORTED_TARGET_FEATURES.contains(&feature.as_str()))
+    {
+        return Err(format!(
+            "module `{module}` requires unsupported target feature `{unsupported}`; {TARGET} guarantees only {}",
+            SUPPORTED_TARGET_FEATURES.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 fn linked_framework_directory(
@@ -563,6 +641,54 @@ fn render_rust_string_slice(values: &[String]) -> String {
             .expect("writing to a String cannot fail");
     }
     output
+}
+
+fn render_expected_module_contracts(project: &Project) -> Result<String, String> {
+    let mut output = String::new();
+    for name in project.graph.init_order() {
+        let manifest = project
+            .graph
+            .manifest(name)
+            .ok_or_else(|| format!("resolved module `{name}` is absent from the graph"))?;
+        writeln!(
+            output,
+            "    ExpectedModuleContract {{ name: {}, version: {}, kind: {}, phase: {}, dependencies: {}, optional_dependencies: {}, provides: {}, requires: {}, commands: {} }},",
+            rust_string(&manifest.name),
+            rust_string(&manifest.version),
+            rust_string(module_kind_name(&manifest.kind)),
+            rust_string(&manifest.init_phase.to_string()),
+            inline_rust_string_slice(&manifest.dependencies),
+            inline_rust_string_slice(&manifest.optional_dependencies),
+            inline_rust_string_slice(&manifest.provides),
+            inline_rust_string_slice(&manifest.requires),
+            inline_rust_string_slice(&manifest.shell_commands),
+        )
+        .expect("writing to a String cannot fail");
+    }
+    Ok(output)
+}
+
+const fn module_kind_name(kind: &ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::KernelService => "kernel-service",
+        ModuleKind::Driver => "driver",
+        ModuleKind::FileSystem => "file-system",
+        ModuleKind::ShellCommand => "shell-command",
+        ModuleKind::Runtime => "runtime",
+        ModuleKind::Diagnostics => "diagnostics",
+        ModuleKind::Security => "security",
+    }
+}
+
+fn inline_rust_string_slice(values: &[String]) -> String {
+    format!(
+        "&[{}]",
+        values
+            .iter()
+            .map(|value| rust_string(value))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn render_module_configurations(project: &Project) -> Result<String, String> {
@@ -807,6 +933,13 @@ mod tests {
         let fallback_entry = render_entry(&project).unwrap();
         assert!(fallback_entry.contains("prompt: \"codegen-defaults> \""));
         assert!(fallback_entry.contains("        \"hello\","));
+        assert!(
+            fallback_entry.contains("static EXPECTED_MODULE_CONTRACTS: &[ExpectedModuleContract]")
+        );
+        assert!(fallback_entry.contains("expected_module_contracts: EXPECTED_MODULE_CONTRACTS"));
+        assert!(
+            fallback_entry.contains("ExpectedModuleContract { name: \"hello\", version: \"0.1.0\"")
+        );
         assert!(fallback_entry.contains("exit_after_smoke: false"));
         for feature in SUPPORTED_KERNEL_FEATURES {
             assert!(fallback_entry.contains(&format!("        \"{feature}\",")));
@@ -819,6 +952,14 @@ mod tests {
         let overridden = Project::load(&root).unwrap();
         let overridden_entry = render_entry(&overridden).unwrap();
         assert!(overridden_entry.contains("prompt: \"module> \""));
+    }
+
+    #[test]
+    fn target_feature_contract_accepts_only_target_baseline() {
+        assert!(validate_target_features("sample", &["fxsr".into(), "x87".into()]).is_ok());
+        let error = validate_target_features("sample", &["sse2".into()]).unwrap_err();
+        assert!(error.contains("module `sample`"));
+        assert!(error.contains("unsupported target feature `sse2`"));
     }
 
     #[test]
