@@ -21,6 +21,7 @@ pub struct ProjectLoadOptions {
     pub offline: bool,
     pub allow_lock_update: bool,
     pub refresh_modules: BTreeSet<String>,
+    pub(crate) framework_root_override: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -69,7 +70,10 @@ impl Project {
         options: &ProjectLoadOptions,
     ) -> Result<Self, String> {
         let root = canonical_directory(root, "project")?;
-        let framework_root = framework_root_for_project(&root)?;
+        let framework_root = options.framework_root_override.as_deref().map_or_else(
+            || framework_root_for_project(&root),
+            |framework_root| canonical_directory(framework_root, "framework"),
+        )?;
         let config = match candidate_config {
             Some(config) => config,
             None => OsConfig::load(root.join(CONFIG_FILE)).map_err(|error| error.to_string())?,

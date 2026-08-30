@@ -4,6 +4,7 @@ mod docs;
 mod doctor;
 mod graph;
 mod io;
+mod migrate;
 mod modules;
 mod new;
 mod profiles;
@@ -28,6 +29,7 @@ pub fn execute(cli: Cli) -> Result<(), String> {
             args.boot_only,
             args.require_qemu,
         ),
+        Command::Migrate(args) => migrate::execute(&cli.project, &args),
         Command::Clean => clean::execute(&cli.project),
         Command::Explain { module } => graph::explain(&cli.project, &module),
         Command::Docs(args) => docs::execute(&cli.project, &args.output),

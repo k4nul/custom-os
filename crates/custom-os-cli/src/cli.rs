@@ -41,6 +41,8 @@ pub enum Command {
     Run(RunArgs),
     /// Run host, configuration, kernel, and QEMU smoke tests.
     Test(TestArgs),
+    /// Migrate a generated v0.1 project to the locked v0.2 format.
+    Migrate(MigrateArgs),
     /// Safely remove generated project artifacts.
     Clean,
     /// Explain why a module is active.
@@ -62,6 +64,13 @@ pub struct NewArgs {
     /// Parent directory in which the project directory is created.
     #[arg(long)]
     pub destination: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct MigrateArgs {
+    /// Validate the migration and print its changes without modifying the project.
+    #[arg(long)]
+    pub check: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -225,6 +234,15 @@ mod tests {
         let error = Cli::try_parse_from(["custom-os", "module", "verify", "greeting", "--all"])
             .unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn parses_read_only_migration_check() {
+        let cli = Cli::try_parse_from(["custom-os", "migrate", "--check"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Migrate(MigrateArgs { check: true })
+        ));
     }
 }
 
