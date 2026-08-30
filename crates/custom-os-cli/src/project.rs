@@ -1,13 +1,27 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use custom_os_config::{ModuleCatalog, OsConfig, ProfileCatalog, ResolvedGraph};
+use custom_os_module_package::ModuleLock;
 use serde::Deserialize;
+
+use crate::module_resolution::{
+    ResolutionOptions, ResolvedModuleSource, lock_path, resolve as resolve_modules,
+};
 
 pub const CONFIG_FILE: &str = "custom-os.toml";
 pub const GENERATED_DIR: &str = ".custom-os";
+
+#[derive(Clone, Debug, Default)]
+pub struct ProjectLoadOptions {
+    pub locked: bool,
+    pub offline: bool,
+    pub allow_lock_update: bool,
+    pub refresh_modules: BTreeSet<String>,
+}
 
 #[derive(Debug)]
 pub struct Project {
@@ -17,10 +31,26 @@ pub struct Project {
     pub profiles: ProfileCatalog,
     pub modules: ModuleCatalog,
     pub graph: ResolvedGraph,
+    #[allow(
+        dead_code,
+        reason = "consumed by module commands and generated manifests"
+    )]
+    pub(crate) resolved_sources: BTreeMap<String, ResolvedModuleSource>,
+    #[allow(dead_code, reason = "consumed by module lock and build commands")]
+    pub(crate) expected_lock: Option<ModuleLock>,
+    #[allow(
+        dead_code,
+        reason = "consumed by module verification and update commands"
+    )]
+    pub(crate) loaded_lock: Option<ModuleLock>,
 }
 
 impl Project {
     pub fn load(root: &Path) -> Result<Self, String> {
+        Self::load_with_options(root, &ProjectLoadOptions::default())
+    }
+
+    pub fn load_with_options(root: &Path, options: &ProjectLoadOptions) -> Result<Self, String> {
         let root = canonical_directory(root, "project")?;
         let framework_root = framework_root_for_project(&root)?;
         let config = OsConfig::load(root.join(CONFIG_FILE)).map_err(|error| error.to_string())?;
@@ -33,10 +63,43 @@ impl Project {
             .map_err(|error| error.to_string())?;
 
         let module_roots = existing_roots([framework_root.join("modules"), root.join("modules")]);
-        let modules = ModuleCatalog::load(&module_roots).map_err(|error| error.to_string())?;
-        let graph = modules
-            .resolve_config(&config)
-            .map_err(|error| error.to_string())?;
+        let lock_exists = match fs::symlink_metadata(lock_path(&root)) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("cannot inspect module lock: {error}")),
+        };
+        let needs_resolution = lock_exists
+            || options.locked
+            || options.allow_lock_update
+            || !options.refresh_modules.is_empty()
+            || !config.modules.sources.is_empty();
+        let (modules, graph, resolved_sources, expected_lock, loaded_lock) = if needs_resolution {
+            let resolution = resolve_modules(
+                &root,
+                &framework_root,
+                &config,
+                &module_roots,
+                &ResolutionOptions {
+                    locked: options.locked,
+                    offline: options.offline,
+                    allow_lock_update: options.allow_lock_update,
+                    refresh_modules: options.refresh_modules.clone(),
+                },
+            )?;
+            (
+                resolution.modules,
+                resolution.graph,
+                resolution.sources,
+                Some(resolution.expected_lock),
+                resolution.loaded_lock,
+            )
+        } else {
+            let modules = ModuleCatalog::load(&module_roots).map_err(|error| error.to_string())?;
+            let graph = modules
+                .resolve_config(&config)
+                .map_err(|error| error.to_string())?;
+            (modules, graph, BTreeMap::new(), None, None)
+        };
 
         Ok(Self {
             root,
@@ -45,6 +108,9 @@ impl Project {
             profiles,
             modules,
             graph,
+            resolved_sources,
+            expected_lock,
+            loaded_lock,
         })
     }
 

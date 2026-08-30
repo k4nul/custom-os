@@ -1,5 +1,6 @@
 mod cli;
 mod commands;
+mod module_resolution;
 mod project;
 
 use std::ffi::OsString;
