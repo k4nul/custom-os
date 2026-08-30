@@ -6,6 +6,7 @@ use std::process::Command;
 use custom_os_config::{QemuAccelerator, QemuConfig};
 
 const LXD_ROOT: &str = "/snap/lxd/current";
+const SMOKE_FW_CFG: &str = "name=opt/io.github.k4nul/custom-os/smoke,string=1";
 
 #[derive(Clone, Debug)]
 pub struct QemuEnvironment {
@@ -129,6 +130,12 @@ impl QemuEnvironment {
         }
         command
     }
+
+    pub fn smoke_command(&self, config: &QemuConfig, project_root: &Path, image: &Path) -> Command {
+        let mut command = self.command(config, project_root, image);
+        command.args(["-fw_cfg", SMOKE_FW_CFG]);
+        command
+    }
 }
 
 fn firmware_pair_from_code(code: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -219,5 +226,34 @@ mod tests {
                 .iter()
                 .any(|argument| argument == "ide-hd,drive=custom-os-disk,bootindex=1")
         );
+        assert!(!arguments.iter().any(|argument| argument == SMOKE_FW_CFG));
+    }
+
+    #[test]
+    fn smoke_command_adds_runtime_activation_without_changing_the_image() {
+        let environment = QemuEnvironment {
+            binary: PathBuf::from("qemu-system-x86_64"),
+            firmware_code: PathBuf::from("/firmware/OVMF_CODE.fd"),
+            firmware_vars: PathBuf::from("/firmware/OVMF_VARS.fd"),
+            fallback: false,
+        };
+        let command = environment.smoke_command(
+            &QemuConfig::default(),
+            Path::new("/project"),
+            Path::new("/project/custom-os.img"),
+        );
+        let arguments = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-fw_cfg" && pair[1] == SMOKE_FW_CFG)
+        );
+        assert!(arguments.iter().any(|argument| {
+            argument == "if=none,format=raw,file=/project/custom-os.img,id=custom-os-disk"
+        }));
     }
 }

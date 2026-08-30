@@ -86,6 +86,15 @@ pub enum QemuExitCode {
 
 static EXIT_ON_PANIC: AtomicBool = AtomicBool::new(false);
 
+const FW_CFG_SIGNATURE: u16 = 0x0000;
+const FW_CFG_FILE_DIRECTORY: u16 = 0x0019;
+const FW_CFG_SELECTOR_PORT: u16 = 0x0510;
+const FW_CFG_DATA_PORT: u16 = 0x0511;
+const FW_CFG_FILE_ENTRY_BYTES: usize = 64;
+const FW_CFG_FILE_NAME_OFFSET: usize = 8;
+const FW_CFG_MAX_FILES: u32 = 4096;
+const SMOKE_FW_CFG_NAME: &[u8] = b"opt/io.github.k4nul/custom-os/smoke";
+
 /// Initializes bootstrap services, executes generated registrations in their
 /// validated order, and enters the keyboard-driven kernel event loop.
 pub fn boot(
@@ -94,7 +103,8 @@ pub fn boot(
     registrations: &'static [&'static ModuleRegistration],
 ) -> ! {
     disable_interrupts();
-    EXIT_ON_PANIC.store(config.exit_after_smoke, Ordering::Release);
+    let execute_smoke = config.exit_after_smoke || runtime_smoke_requested();
+    EXIT_ON_PANIC.store(execute_smoke, Ordering::Release);
 
     serial_module::init();
     initialize_framebuffer(boot_info);
@@ -109,8 +119,8 @@ pub fn boot(
 
     let mut output = KernelOutput;
     write_boot_markers(&config, registrations, &mut output);
-    run_smoke_commands(&config, &mut output);
-    if config.exit_after_smoke {
+    if execute_smoke {
+        run_smoke_commands(&config, &mut output);
         qemu_exit(QemuExitCode::Success);
     }
     event_loop(registrations, &mut output)
@@ -509,6 +519,88 @@ fn shutdown_hook() {
     qemu_exit(QemuExitCode::Success);
 }
 
+#[cfg(target_arch = "x86_64")]
+fn runtime_smoke_requested() -> bool {
+    fw_cfg_select(FW_CFG_SIGNATURE);
+    let mut signature = [0_u8; 4];
+    fw_cfg_read(&mut signature);
+    if &signature != b"QEMU" {
+        return false;
+    }
+
+    fw_cfg_select(FW_CFG_FILE_DIRECTORY);
+    let mut count = [0_u8; 4];
+    fw_cfg_read(&mut count);
+    let count = u32::from_be_bytes(count);
+    if count > FW_CFG_MAX_FILES {
+        return false;
+    }
+
+    for _ in 0..count {
+        let mut entry = [0_u8; FW_CFG_FILE_ENTRY_BYTES];
+        fw_cfg_read(&mut entry);
+        if let Some(selector) = smoke_fw_cfg_selector(&entry) {
+            fw_cfg_select(selector);
+            return fw_cfg_read_byte() == b'1';
+        }
+    }
+    false
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+const fn runtime_smoke_requested() -> bool {
+    false
+}
+
+fn smoke_fw_cfg_selector(entry: &[u8; FW_CFG_FILE_ENTRY_BYTES]) -> Option<u16> {
+    let size = u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]);
+    let name = &entry[FW_CFG_FILE_NAME_OFFSET..];
+    if size != 1
+        || name.get(..SMOKE_FW_CFG_NAME.len()) != Some(SMOKE_FW_CFG_NAME)
+        || name.get(SMOKE_FW_CFG_NAME.len()).copied() != Some(0)
+    {
+        return None;
+    }
+    Some(u16::from_be_bytes([entry[4], entry[5]]))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn fw_cfg_select(selector: u16) {
+    // SAFETY: The kernel is in ring 0, interrupts are disabled while fw_cfg is
+    // queried, and port 0x510 is QEMU's documented x86 selector register.
+    unsafe {
+        core::arch::asm!(
+            "out dx, ax",
+            in("dx") FW_CFG_SELECTOR_PORT,
+            in("ax") selector,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn fw_cfg_read(bytes: &mut [u8]) {
+    for byte in bytes {
+        *byte = fw_cfg_read_byte();
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn fw_cfg_read_byte() -> u8 {
+    let value: u8;
+    // SAFETY: The kernel is in ring 0, interrupts are disabled while fw_cfg is
+    // queried, and port 0x511 is QEMU's documented x86 data register.
+    unsafe {
+        core::arch::asm!(
+            "in al, dx",
+            in("dx") FW_CFG_DATA_PORT,
+            out("al") value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
 pub fn qemu_exit(code: QemuExitCode) -> ! {
     // SAFETY: Port 0xf4 is the configured `isa-debug-exit` boundary in test
     // QEMU runs. On other x86_64 machines the write has no memory-safety effect.
@@ -601,7 +693,26 @@ mod tests {
         ShellCommand,
     };
 
-    use super::{has_module, validate_registration_order};
+    use super::{
+        FW_CFG_FILE_ENTRY_BYTES, SMOKE_FW_CFG_NAME, has_module, smoke_fw_cfg_selector,
+        validate_registration_order,
+    };
+
+    #[test]
+    fn recognizes_only_the_exact_one_byte_smoke_fw_cfg_entry() {
+        let mut entry = [0_u8; FW_CFG_FILE_ENTRY_BYTES];
+        entry[..4].copy_from_slice(&1_u32.to_be_bytes());
+        entry[4..6].copy_from_slice(&0x42_u16.to_be_bytes());
+        entry[8..8 + SMOKE_FW_CFG_NAME.len()].copy_from_slice(SMOKE_FW_CFG_NAME);
+
+        assert_eq!(smoke_fw_cfg_selector(&entry), Some(0x42));
+
+        entry[..4].copy_from_slice(&2_u32.to_be_bytes());
+        assert_eq!(smoke_fw_cfg_selector(&entry), None);
+        entry[..4].copy_from_slice(&1_u32.to_be_bytes());
+        entry[8 + SMOKE_FW_CFG_NAME.len()] = b'x';
+        assert_eq!(smoke_fw_cfg_selector(&entry), None);
+    }
 
     #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
     fn init(_context: &module_api::InitializationContext) -> ModuleResult {

@@ -49,7 +49,7 @@ fn run_host_tests(project: &Project) -> Result<(), String> {
 }
 
 fn run_boot_smoke(project: &Project, require_qemu: bool) -> Result<(), String> {
-    let artifact = build_project(project, false, true)?;
+    let artifact = build_project(project, false)?;
     let environment = match QemuEnvironment::discover(&project.config.qemu, &project.root) {
         Ok(environment) => environment,
         Err(error) if !require_qemu && std::env::var_os("CUSTOM_OS_REQUIRE_QEMU").is_none() => {
@@ -68,7 +68,8 @@ fn run_boot_smoke(project: &Project, require_qemu: bool) -> Result<(), String> {
             environment.binary.display()
         );
     }
-    let mut command = environment.command(&project.config.qemu, &project.root, &artifact.image);
+    let mut command =
+        environment.smoke_command(&project.config.qemu, &project.root, &artifact.image);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

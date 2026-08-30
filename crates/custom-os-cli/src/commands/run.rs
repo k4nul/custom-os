@@ -11,7 +11,7 @@ pub fn execute(root: &Path, no_build: bool) -> Result<(), String> {
     let artifact = if no_build {
         load_verified_artifact(&project)?
     } else {
-        build_project(&project, false, false)?
+        build_project(&project, false)?
     };
     let environment = QemuEnvironment::discover(&project.config.qemu, &project.root)?;
     if environment.fallback {

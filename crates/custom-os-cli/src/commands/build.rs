@@ -56,7 +56,7 @@ pub(crate) struct ModuleVersion {
 
 pub fn execute(root: &Path, debug: bool) -> Result<BuildOutput, String> {
     let project = Project::load(root)?;
-    let output = build_project(&project, debug, false)?;
+    let output = build_project(&project, debug)?;
     println!("kernel:  {}", output.kernel.display());
     println!("image:   {}", output.image.display());
     println!("lockfile: {}", output.cargo_lock.display());
@@ -64,11 +64,7 @@ pub fn execute(root: &Path, debug: bool) -> Result<BuildOutput, String> {
     Ok(output)
 }
 
-pub(crate) fn build_project(
-    project: &Project,
-    debug: bool,
-    smoke_test: bool,
-) -> Result<BuildOutput, String> {
+pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutput, String> {
     project.prepare_framework_link()?;
     let generated = project.generated_dir();
     reject_generated_root(&generated)?;
@@ -90,7 +86,7 @@ pub(crate) fn build_project(
     let entry_path = generated_kernel.join("entry.rs");
     let manifest_path = generated_kernel.join("Cargo.toml");
     let lockfile_path = generated_kernel.join("Cargo.lock");
-    write_atomic(&entry_path, &render_entry(project, smoke_test)?)?;
+    write_atomic(&entry_path, &render_entry(project)?)?;
     let rendered_manifest = render_kernel_manifest(project)?;
     let regenerate_lock = generated_manifest_changed(&manifest_path, &rendered_manifest)?;
     write_atomic(&manifest_path, &rendered_manifest)?;
@@ -271,7 +267,7 @@ fn render_kernel_manifest(project: &Project) -> Result<String, String> {
     Ok(output)
 }
 
-fn render_entry(project: &Project, smoke_test: bool) -> Result<String, String> {
+fn render_entry(project: &Project) -> Result<String, String> {
     let mut registrations = String::new();
     for manifest in project
         .graph
@@ -291,17 +287,12 @@ fn render_entry(project: &Project, smoke_test: bool) -> Result<String, String> {
         };
         writeln!(registrations, "    &{registration},").expect("writing to a String cannot fail");
     }
-    let execute_smoke = smoke_test || project.config.tests.exit_after_smoke;
-    let smoke_commands = if execute_smoke {
-        let mut commands = String::new();
-        for command in &project.config.tests.smoke_commands {
-            writeln!(commands, "        {},", rust_string(command))
-                .expect("writing to a String cannot fail");
-        }
-        commands
-    } else {
-        String::new()
-    };
+    let execute_smoke = project.config.tests.exit_after_smoke;
+    let mut smoke_commands = String::new();
+    for command in &project.config.tests.smoke_commands {
+        writeln!(smoke_commands, "        {},", rust_string(command))
+            .expect("writing to a String cannot fail");
+    }
     let kernel_features = render_rust_string_slice(&resolved_kernel_features(project));
     let module_configurations = render_module_configurations(project)?;
     let heap_bytes = configured_integer(project, "memory", "heap_bytes").map_or_else(
@@ -813,8 +804,10 @@ mod tests {
             cargo_manifest
                 .contains("features = [\"interrupts\", \"keyboard\", \"shell\", \"timer\"]")
         );
-        let fallback_entry = render_entry(&project, false).unwrap();
+        let fallback_entry = render_entry(&project).unwrap();
         assert!(fallback_entry.contains("prompt: \"codegen-defaults> \""));
+        assert!(fallback_entry.contains("        \"hello\","));
+        assert!(fallback_entry.contains("exit_after_smoke: false"));
         for feature in SUPPORTED_KERNEL_FEATURES {
             assert!(fallback_entry.contains(&format!("        \"{feature}\",")));
         }
@@ -824,7 +817,7 @@ mod tests {
         config.push_str("\n[modules.config.shell]\nprompt = \"module> \"\n");
         fs::write(config_path, config).unwrap();
         let overridden = Project::load(&root).unwrap();
-        let overridden_entry = render_entry(&overridden, false).unwrap();
+        let overridden_entry = render_entry(&overridden).unwrap();
         assert!(overridden_entry.contains("prompt: \"module> \""));
     }
 
