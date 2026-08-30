@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/k4nul/custom-os/raw/main/schemas/custom-os-lock.schema.json",
+  "title": "custom-os module lock file",
+  "description": "Schema 1 contract for deterministic custom-os.lock files. JSON Schema cannot express canonical TOML serialization, lexicographic ordering of modules, dependencies, capabilities, and features, deterministic initialization order, or cross-field dependency and revision relationships; custom-os validates those invariants when it loads the lock file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "framework",
+    "sdk_api",
+    "module_manifest_schema",
+    "rust_toolchain",
+    "target",
+    "boot_mode",
+    "profile",
+    "config_hash",
+    "graph_hash",
+    "initialization_order",
+    "modules"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "framework": {
+      "$ref": "#/$defs/framework"
+    },
+    "sdk_api": {
+      "type": "string",
+      "minLength": 1
+    },
+    "module_manifest_schema": {
+      "$ref": "#/$defs/u32"
+    },
+    "rust_toolchain": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1
+    },
+    "boot_mode": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "config_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "graph_hash": {
+      "$ref": "#/$defs/sha256"
+    },
+    "initialization_order": {
+      "description": "Deterministic dependency-respecting initialization order. Every locked module must occur exactly once; custom-os validates that cross-field relationship.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/moduleName"
+      }
+    },
+    "modules": {
+      "description": "Locked modules in strictly increasing module-name order. JSON Schema cannot express that ordering requirement.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/module"
+      }
+    }
+  },
+  "$defs": {
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "moduleName": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "gitCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "repository": {
+      "description": "Canonical normalized HTTPS Git repository identity. custom-os performs the complete authority, port, path, and normalization checks.",
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "portablePath": {
+      "description": "Portable project-relative path. Up to 32 leading parent components are allowed; traversal after a normal component, platform prefixes, backslashes, dot components, and empty components are forbidden.",
+      "type": "string",
+      "pattern": "^(?:(?:\\.\\./){0,31}\\.\\.|(?:\\.\\./){0,32}(?!\\.{1,2}(?:/|$))[^/:\\\\]+(?:/(?!\\.{1,2}(?:/|$))[^/:\\\\]+)*)$"
+    },
+    "safeSubdirectory": {
+      "description": "Portable non-traversing repository subdirectory.",
+      "type": "string",
+      "pattern": "^(?!\\.{1,2}(?:/|$))[^/:\\\\]+(?:/(?!\\.{1,2}(?:/|$))[^/:\\\\]+)*$"
+    },
+    "framework": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "repository",
+        "revision",
+        "content_hash"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository": {
+          "$ref": "#/$defs/repository"
+        },
+        "revision": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "content_hash": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "package",
+        "registration",
+        "source",
+        "manifest_hash",
+        "content_hash",
+        "license",
+        "initialization_phase",
+        "dependencies",
+        "capabilities_provided",
+        "capabilities_required",
+        "features"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/moduleName"
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "package": {
+          "type": "string",
+          "minLength": 1
+        },
+        "registration": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "manifest_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "content_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1
+        },
+        "initialization_phase": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dependencies": {
+          "description": "Dependencies in strictly increasing dependency-name order. JSON Schema cannot express that ordering requirement.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/dependency"
+          }
+        },
+        "capabilities_provided": {
+          "$ref": "#/$defs/sortedStrings"
+        },
+        "capabilities_required": {
+          "$ref": "#/$defs/sortedStrings"
+        },
+        "features": {
+          "$ref": "#/$defs/sortedStrings"
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "requirement",
+        "optional"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/moduleName"
+        },
+        "requirement": {
+          "description": "A semantic-version requirement parsed and checked against the locked version by custom-os.",
+          "type": "string",
+          "minLength": 1
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      }
+    },
+    "sortedStrings": {
+      "description": "Strings in strictly increasing lexical order. JSON Schema can require uniqueness but cannot express sorting.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "framework_revision"
+          ],
+          "properties": {
+            "kind": {
+              "const": "built-in"
+            },
+            "framework_revision": {
+              "$ref": "#/$defs/gitCommit"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "const": "path"
+            },
+            "path": {
+              "$ref": "#/$defs/portablePath"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "repository",
+            "commit"
+          ],
+          "properties": {
+            "kind": {
+              "const": "git"
+            },
+            "repository": {
+              "$ref": "#/$defs/repository"
+            },
+            "commit": {
+              "$ref": "#/$defs/gitCommit"
+            },
+            "subdirectory": {
+              "$ref": "#/$defs/safeSubdirectory"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
