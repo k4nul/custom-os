@@ -347,6 +347,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "custom-os-module-package"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde",
+ "sha2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "custom-os-module-ramfs"
 version = "0.1.0"
 dependencies = [
