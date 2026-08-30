@@ -13,6 +13,8 @@ pub struct SourcePolicy {
     pub allow_network: bool,
     pub allow_local_git: bool,
     pub allow_build_scripts: bool,
+    pub allow_generated_code: bool,
+    pub allow_unsafe_code: bool,
     pub allow_proc_macros: bool,
     pub allow_native_dependencies: bool,
     pub allow_unlocked_builds: bool,
@@ -29,6 +31,8 @@ impl Default for SourcePolicy {
             allow_network: true,
             allow_local_git: false,
             allow_build_scripts: false,
+            allow_generated_code: false,
+            allow_unsafe_code: false,
             allow_proc_macros: false,
             allow_native_dependencies: false,
             allow_unlocked_builds: false,
@@ -92,6 +96,14 @@ impl SourcePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_and_unsafe_code_are_denied_by_default() {
+        let policy = SourcePolicy::default();
+
+        assert!(!policy.allow_generated_code);
+        assert!(!policy.allow_unsafe_code);
+    }
 
     #[test]
     fn rejects_unbounded_or_empty_policy_limits() {

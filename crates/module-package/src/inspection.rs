@@ -43,6 +43,17 @@ pub fn inspect_package(
     policy: &SourcePolicy,
 ) -> Result<ValidatedPackage, String> {
     policy.validate()?;
+    if contract.generated_code && !policy.allow_generated_code {
+        return Err(
+            "module contract build.generated_code requires source policy allow_generated_code"
+                .into(),
+        );
+    }
+    if contract.unsafe_allowed && !policy.allow_unsafe_code {
+        return Err(
+            "module contract build.unsafe_allowed requires source policy allow_unsafe_code".into(),
+        );
+    }
     Version::parse(&contract.version)
         .map_err(|error| format!("module contract version must be valid SemVer: {error}"))?;
 
@@ -923,6 +934,65 @@ mod tests {
     }
 
     #[test]
+    fn contract_code_capabilities_require_corresponding_policy() {
+        let generated = tempfile::tempdir().unwrap();
+        write_package(
+            generated.path(),
+            "",
+            "",
+            "#![no_std]\n#![forbid(unsafe_code)]\ninclude!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
+        );
+        let mut generated_contract = contract();
+        generated_contract.generated_code = true;
+        assert_eq!(
+            inspect_package(
+                generated.path(),
+                &generated_contract,
+                &SourcePolicy::default()
+            )
+            .unwrap_err(),
+            "module contract build.generated_code requires source policy allow_generated_code"
+        );
+        inspect_package(
+            generated.path(),
+            &generated_contract,
+            &SourcePolicy {
+                allow_generated_code: true,
+                ..SourcePolicy::default()
+            },
+        )
+        .unwrap();
+
+        let unsafe_code = tempfile::tempdir().unwrap();
+        write_package(
+            unsafe_code.path(),
+            "",
+            "",
+            "#![no_std]\npub unsafe fn register() {}\n",
+        );
+        let mut unsafe_contract = contract();
+        unsafe_contract.unsafe_allowed = true;
+        assert_eq!(
+            inspect_package(
+                unsafe_code.path(),
+                &unsafe_contract,
+                &SourcePolicy::default()
+            )
+            .unwrap_err(),
+            "module contract build.unsafe_allowed requires source policy allow_unsafe_code"
+        );
+        inspect_package(
+            unsafe_code.path(),
+            &unsafe_contract,
+            &SourcePolicy {
+                allow_unsafe_code: true,
+                ..SourcePolicy::default()
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn rejects_identity_license_and_source_attribute_mismatches() {
         let temp = tempfile::tempdir().unwrap();
         write_package(temp.path(), "", "", "#![no_std]\npub fn register() {}\n");
@@ -939,9 +1009,16 @@ mod tests {
         assert!(inspect_package(temp.path(), &contract(), &policy).is_err());
 
         assert!(
-            inspect_package(temp.path(), &contract(), &SourcePolicy::default())
-                .unwrap_err()
-                .contains("forbid(unsafe_code)")
+            inspect_package(
+                temp.path(),
+                &contract(),
+                &SourcePolicy {
+                    allow_unsafe_code: true,
+                    ..SourcePolicy::default()
+                }
+            )
+            .unwrap_err()
+            .contains("forbid(unsafe_code)")
         );
     }
 
@@ -988,9 +1065,16 @@ mod tests {
         )
         .unwrap();
         assert!(
-            inspect_package(temp.path(), &contract(), &SourcePolicy::default())
-                .unwrap_err()
-                .contains("build.generated_code")
+            inspect_package(
+                temp.path(),
+                &contract(),
+                &SourcePolicy {
+                    allow_generated_code: true,
+                    ..SourcePolicy::default()
+                }
+            )
+            .unwrap_err()
+            .contains("build.generated_code")
         );
     }
 
@@ -1157,7 +1241,11 @@ mod tests {
         inspect_package(
             allowed.path(),
             &permissive_contract,
-            &SourcePolicy::default(),
+            &SourcePolicy {
+                allow_generated_code: true,
+                allow_unsafe_code: true,
+                ..SourcePolicy::default()
+            },
         )
         .unwrap();
     }
@@ -1193,6 +1281,8 @@ mod tests {
         let fully_permissive = SourcePolicy {
             allow_network: true,
             allow_build_scripts: true,
+            allow_generated_code: true,
+            allow_unsafe_code: true,
             allow_proc_macros: true,
             allow_native_dependencies: true,
             allow_unlocked_builds: true,
