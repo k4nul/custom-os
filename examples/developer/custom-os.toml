@@ -1,0 +1,73 @@
+schema = 1
+
+[os]
+name = "DeveloperOS"
+version = "0.1.0"
+vendor = "custom-os-examples"
+description = "Interactive shell, RAMFS, timer, keyboard, and diagnostics example."
+
+[target]
+architecture = "x86_64"
+boot = "uefi"
+
+[profile]
+name = "developer"
+
+[modules]
+enabled = ["serial", "logger", "memory", "console"]
+
+[modules.config.logger]
+level = "debug"
+
+[modules.config.memory]
+heap_bytes = 1048576
+
+[modules.config.timer]
+frequency_hz = 250
+
+[modules.config.keyboard]
+queue_capacity = 512
+
+[kernel]
+features = []
+
+[shell]
+banner = "developer-os"
+prompt = "developer> "
+default_command = "help"
+
+[logging]
+level = "debug"
+serial = true
+console = true
+
+[memory]
+heap_initial_kib = 1024
+heap_max_kib = 16384
+stack_kib = 64
+
+[tests]
+run_boot = true
+boot_timeout_seconds = 120
+expected_serial = [
+  "CUSTOM-OS BOOT OK",
+  "PROFILE: developer",
+  "CUSTOM-OS SHELL READY",
+  "KERNEL FEATURES: interrupts,keyboard,shell,timer",
+  "MEMORY HEAP: 1048576/16777216",
+  "PLATFORM CONFIG: log=debug serial=true console=true timer_hz=250 keyboard_queue=512",
+  "developer-smoke",
+  "at 249 Hz",
+]
+require_shell_ready = true
+smoke_commands = ["write /developer.txt developer-smoke", "cat /developer.txt", "uptime", "diagnostics"]
+exit_after_smoke = false
+
+[qemu]
+binary = "qemu-system-x86_64"
+machine = "q35"
+accelerator = "auto"
+memory_mib = 128
+cpus = 1
+headless = true
+extra_args = []

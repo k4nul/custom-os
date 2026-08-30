@@ -1,0 +1,54 @@
+schema = 1
+
+[os]
+name = "MinimalOS"
+version = "0.1.0"
+vendor = "custom-os-examples"
+description = "Smallest supported serial and framebuffer boot configuration."
+
+[target]
+architecture = "x86_64"
+boot = "uefi"
+
+[profile]
+name = "minimal"
+
+[modules]
+enabled = ["serial", "logger", "memory", "console"]
+
+[modules.config]
+
+[kernel]
+features = []
+
+[shell]
+banner = "minimal-os"
+prompt = "minimal> "
+default_command = "help"
+
+[logging]
+level = "info"
+serial = true
+console = true
+
+[memory]
+heap_initial_kib = 512
+heap_max_kib = 4096
+stack_kib = 64
+
+[tests]
+run_boot = true
+boot_timeout_seconds = 120
+expected_serial = ["CUSTOM-OS BOOT OK", "PROFILE: minimal", "MODULES:"]
+require_shell_ready = false
+smoke_commands = []
+exit_after_smoke = false
+
+[qemu]
+binary = "qemu-system-x86_64"
+machine = "q35"
+accelerator = "auto"
+memory_mib = 128
+cpus = 1
+headless = true
+extra_args = []

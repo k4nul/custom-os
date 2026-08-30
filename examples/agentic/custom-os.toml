@@ -1,0 +1,54 @@
+schema = 1
+
+[os]
+name = "AgenticOS"
+version = "0.1.0"
+vendor = "custom-os-examples"
+description = "Consent-gated deterministic RAMFS agent-runtime demonstration."
+
+[target]
+architecture = "x86_64"
+boot = "uefi"
+
+[profile]
+name = "agentic"
+
+[modules]
+enabled = ["serial", "logger", "memory", "console"]
+
+[modules.config]
+
+[kernel]
+features = []
+
+[shell]
+banner = "agentic-os"
+prompt = "agentic> "
+default_command = "help"
+
+[logging]
+level = "info"
+serial = true
+console = true
+
+[memory]
+heap_initial_kib = 2048
+heap_max_kib = 16384
+stack_kib = 64
+
+[tests]
+run_boot = true
+boot_timeout_seconds = 120
+expected_serial = ["CUSTOM-OS BOOT OK", "PROFILE: agentic", "CUSTOM-OS SHELL READY", "AGENTIC RUNTIME READY", "plan 1 approved", "plan 1 executed", "agent-smoke"]
+require_shell_ready = true
+smoke_commands = ["intent create write /agent.txt agent-smoke", "plan show 1", "consent approve 1", "execute 1", "cat /agent.txt", "audit"]
+exit_after_smoke = false
+
+[qemu]
+binary = "qemu-system-x86_64"
+machine = "q35"
+accelerator = "auto"
+memory_mib = 128
+cpus = 1
+headless = true
+extra_args = []
