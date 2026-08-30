@@ -25,6 +25,7 @@ fn external_flag_creates_an_independent_schema_2_module() {
     let module = temporary.path().join("metrics-agent");
     for relative in [
         ".github/workflows/ci.yml",
+        "Cargo.lock",
         "Cargo.toml",
         "LICENSE",
         "README.md",
@@ -48,6 +49,10 @@ fn external_flag_creates_an_independent_schema_2_module() {
         Some("=0.2.0")
     );
     assert_eq!(cargo["package"]["publish"].as_bool(), Some(false));
+    let cargo_lock = fs::read_to_string(module.join("Cargo.lock")).unwrap();
+    assert!(cargo_lock.contains("name = \"custom-os-module-metrics-agent\""));
+    assert!(cargo_lock.contains("name = \"custom-os-module-sdk\""));
+    assert!(cargo_lock.contains("version = \"0.2.0\""));
 
     let manifest = ModuleManifest::load(module.join("custom-os-module.toml")).unwrap();
     assert_eq!(manifest.schema_version, 2);
@@ -82,6 +87,8 @@ fn external_flag_creates_an_independent_schema_2_module() {
     assert!(workflow.contains("nightly-2026-07-20"));
     assert!(workflow.contains("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"));
     assert!(workflow.contains("checkout --detach"));
+    assert!(workflow.contains("cargo test --all-targets --locked"));
+    assert!(workflow.contains("CARGO_TARGET_DIR: ../custom-os-module-target"));
     assert!(!workflow.contains("{{"));
     let revision = workflow
         .lines()
@@ -143,19 +150,25 @@ fn external_scaffold_compiles_offline_against_this_checkout() {
         &[
             "clippy",
             "--all-targets",
+            "--locked",
             "--offline",
             "--",
             "-D",
             "warnings",
         ],
     );
-    assert_cargo_success(&module, &target, &["test", "--all-targets", "--offline"]);
+    assert_cargo_success(
+        &module,
+        &target,
+        &["test", "--all-targets", "--locked", "--offline"],
+    );
     assert_cargo_success(
         &module,
         &target,
         &[
             "check",
             "--lib",
+            "--locked",
             "--target",
             "x86_64-unknown-none",
             "--offline",
