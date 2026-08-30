@@ -491,7 +491,7 @@ unsafe fn inb(port: u16) -> u8 {
 unsafe fn enable_keyboard_interface() {}
 
 #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
-fn module_init() -> ModuleResult {
+fn module_init(_context: &module_api::InitializationContext) -> ModuleResult {
     init();
     Ok(())
 }

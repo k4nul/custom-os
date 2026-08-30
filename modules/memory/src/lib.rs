@@ -144,7 +144,7 @@ fn align_up_u64(value: u64, alignment: u64) -> Option<u64> {
     value.checked_add(mask).map(|adjusted| adjusted & !mask)
 }
 
-fn module_init() -> ModuleResult {
+fn module_init(_context: &module_api::InitializationContext) -> ModuleResult {
     if is_initialized() {
         Ok(())
     } else {

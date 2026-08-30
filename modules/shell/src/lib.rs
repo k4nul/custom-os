@@ -511,7 +511,7 @@ fn commands() -> &'static [ShellCommand] {
 }
 
 #[allow(clippy::unnecessary_wraps)]
-fn init() -> ModuleResult {
+fn init(_context: &module_api::InitializationContext) -> ModuleResult {
     if COMMAND_REGISTRY.lock().is_empty() {
         register_commands(&COMMANDS).map_err(|_| {
             module_api::ModuleError::new(

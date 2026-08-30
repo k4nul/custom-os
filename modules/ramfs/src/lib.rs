@@ -395,7 +395,7 @@ fn commands() -> &'static [ShellCommand] {
     &COMMANDS
 }
 
-fn init() -> ModuleResult {
+fn init(_context: &module_api::InitializationContext) -> ModuleResult {
     FILESYSTEM.lock().initialize().map_err(|_| {
         module_api::ModuleError::new(
             module_api::ModuleErrorCode::InitializationFailed,

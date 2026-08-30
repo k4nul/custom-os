@@ -615,7 +615,7 @@ fn commands() -> &'static [ShellCommand] {
 }
 
 #[allow(clippy::unnecessary_wraps)]
-fn init() -> ModuleResult {
+fn init(_context: &module_api::InitializationContext) -> ModuleResult {
     Ok(())
 }
 
@@ -684,7 +684,12 @@ mod tests {
             &REGISTRATION,
         ];
         for module in MODULES {
-            (module.init)().unwrap();
+            let context = module_api::initialization_context(
+                module.metadata.name,
+                module_api::RuntimeInfo::DEVELOPMENT,
+                None,
+            );
+            (module.init)(&context).unwrap();
         }
         shell_module::install_commands(&MODULES).unwrap();
         let mut output = Buffer::default();

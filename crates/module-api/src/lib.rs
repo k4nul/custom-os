@@ -4,6 +4,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::fmt;
 use spin::Mutex;
 
 /// A stable capability name used by module metadata and host-side validation.
@@ -195,13 +196,106 @@ impl core::fmt::Debug for ShellCommand {
 }
 
 pub type CommandsProvider = fn() -> &'static [ShellCommand];
-pub type ModuleInit = fn() -> ModuleResult;
+
+/// Read-only framework state supplied to a module initializer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InitializationContext {
+    module: &'static str,
+    runtime: RuntimeInfo,
+    configuration: Option<&'static str>,
+}
+
+impl InitializationContext {
+    #[must_use]
+    pub const fn module_name(&self) -> &'static str {
+        self.module
+    }
+
+    #[must_use]
+    pub const fn runtime(&self) -> RuntimeInfo {
+        self.runtime
+    }
+
+    #[must_use]
+    pub const fn configuration(&self) -> Option<&'static str> {
+        self.configuration
+    }
+
+    /// Emits a record through the host-installed logging service.
+    pub fn log(&self, level: LogLevel, message: fmt::Arguments<'_>) {
+        log(level, self.module, message);
+    }
+}
+
+/// Creates the context used by the generated host registry.
+///
+/// This host-side constructor is intentionally not re-exported by the external
+/// module SDK.
+#[doc(hidden)]
+#[must_use]
+pub const fn initialization_context(
+    module: &'static str,
+    runtime: RuntimeInfo,
+    configuration: Option<&'static str>,
+) -> InitializationContext {
+    InitializationContext {
+        module,
+        runtime,
+        configuration,
+    }
+}
+
+pub type ModuleInit = fn(&InitializationContext) -> ModuleResult;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ModuleRegistration {
     pub metadata: ModuleMetadata,
     pub init: ModuleInit,
     pub commands: CommandsProvider,
+}
+
+/// Stable severity values accepted by the public module logging interface.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+pub type LogProvider = fn(LogLevel, &str, fmt::Arguments<'_>);
+
+static LOG_PROVIDER: Mutex<Option<LogProvider>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogInstallError {
+    AlreadyInstalled,
+}
+
+/// Installs the platform logging callback exactly once.
+///
+/// This host-side operation is intentionally not re-exported by the external
+/// module SDK.
+///
+/// # Errors
+///
+/// Returns [`LogInstallError::AlreadyInstalled`] after the first install.
+pub fn install_log_provider(provider: LogProvider) -> Result<(), LogInstallError> {
+    let mut current = LOG_PROVIDER.lock();
+    if current.is_some() {
+        return Err(LogInstallError::AlreadyInstalled);
+    }
+    *current = Some(provider);
+    Ok(())
+}
+
+/// Emits a record through the host logger when it has been installed.
+pub fn log(level: LogLevel, module: &str, message: fmt::Arguments<'_>) {
+    let provider = *LOG_PROVIDER.lock();
+    if let Some(provider) = provider {
+        provider(level, module, message);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -509,7 +603,28 @@ pub fn system_metrics() -> SystemMetrics {
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    static LOG_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn test_log_provider(level: LogLevel, module: &str, message: fmt::Arguments<'_>) {
+        assert_eq!(module, "configured");
+        let call = LOG_CALLS.fetch_add(1, Ordering::Relaxed);
+        match call {
+            0 => {
+                assert_eq!(level, LogLevel::Warn);
+                assert_eq!(alloc::format!("{message}"), "configuration is deprecated");
+                log(LogLevel::Trace, module, format_args!("nested record"));
+            }
+            1 => {
+                assert_eq!(level, LogLevel::Trace);
+                assert_eq!(alloc::format!("{message}"), "nested record");
+            }
+            _ => panic!("unexpected extra log record"),
+        }
+    }
 
     #[allow(clippy::unnecessary_wraps)]
     fn no_op(_arguments: &[&str], _output: &mut dyn CommandOutput) -> CommandResult {
@@ -530,7 +645,7 @@ mod tests {
     }];
 
     #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
-    fn init() -> ModuleResult {
+    fn init(_context: &InitializationContext) -> ModuleResult {
         Ok(())
     }
 
@@ -583,6 +698,26 @@ mod tests {
     fn capability_names_are_canonical() {
         assert_eq!(Capability::FilesystemWrite.as_str(), "filesystem.write");
         assert_eq!(Capability::AgentConsent.as_str(), "agent.consent");
+    }
+
+    #[test]
+    fn initialization_context_dispatches_to_the_single_host_logger() {
+        let context = initialization_context(
+            "configured",
+            RuntimeInfo::DEVELOPMENT,
+            Some("message = \"hello\"\n"),
+        );
+        assert_eq!(context.module_name(), "configured");
+        assert_eq!(context.runtime(), RuntimeInfo::DEVELOPMENT);
+        assert_eq!(context.configuration(), Some("message = \"hello\"\n"));
+
+        install_log_provider(test_log_provider).unwrap();
+        context.log(LogLevel::Warn, format_args!("configuration is deprecated"));
+        assert_eq!(LOG_CALLS.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            install_log_provider(test_log_provider),
+            Err(LogInstallError::AlreadyInstalled)
+        );
     }
 
     #[test]

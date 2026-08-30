@@ -123,7 +123,7 @@ fn build_idt() -> InterruptDescriptorTable {
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
-fn module_init() -> ModuleResult {
+fn module_init(_context: &module_api::InitializationContext) -> ModuleResult {
     init();
     Ok(())
 }

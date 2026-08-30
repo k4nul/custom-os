@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 fn run(arguments: Vec<OsString>) -> Result<(), String> {
     custom_os_cli::run_from(arguments)
@@ -96,6 +97,16 @@ fn generated_project_supports_module_graph_and_docs_workflow() {
     let documentation = fs::read_to_string(project.join("docs/workflow.generated.md")).unwrap();
     assert!(documentation.contains("### metrics"));
     assert!(documentation.contains("Profile: developer"));
+
+    let cargo_check = Command::new("cargo")
+        .args(["check", "--workspace", "--all-targets"])
+        .current_dir(&project)
+        .status()
+        .unwrap();
+    assert!(
+        cargo_check.success(),
+        "generated project cargo check failed"
+    );
 
     let mut config = fs::read_to_string(&config_path).unwrap();
     config.push_str("\n[modules.config.audit]\nenabled = true\n");

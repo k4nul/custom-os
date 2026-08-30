@@ -148,7 +148,7 @@ fn pit_divisor(requested_hz: u32) -> Result<(u16, u32), TimerError> {
     Ok((divisor, actual_hz))
 }
 
-fn module_init() -> ModuleResult {
+fn module_init(_context: &module_api::InitializationContext) -> ModuleResult {
     init(REQUESTED_FREQUENCY_HZ.load(Ordering::Acquire))
         .map(|_| ())
         .map_err(|_| {

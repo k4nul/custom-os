@@ -1,12 +1,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use module_api::{
-    CommandOutput, CommandResult, InitPhase, ModuleKind, ModuleMetadata, ModuleRegistration,
-    ModuleResult, ShellCommand,
+use custom_os_module_sdk::{
+    Capability, CommandOutput, CommandResult, InitPhase, InitializationContext, ModuleKind,
+    ModuleMetadata, ModuleRegistration, ModuleResult, ShellCommand,
 };
 
-fn init() -> ModuleResult {
+fn init(_context: &InitializationContext) -> ModuleResult {
     Ok(())
 }
 
@@ -35,7 +35,7 @@ pub const REGISTRATION: ModuleRegistration = ModuleRegistration {
         dependencies: &["shell"],
         optional_dependencies: &[],
         provides: &[],
-        requires: &[module_api::Capability::ShellCommands],
+        requires: &[Capability::ShellCommands],
         phase: InitPhase::UserInterfaceReady,
         configuration_schema: "none",
     },
@@ -70,4 +70,3 @@ mod tests {
         assert!(output.0.contains("command executed"));
     }
 }
-

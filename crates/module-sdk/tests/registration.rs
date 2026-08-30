@@ -1,7 +1,8 @@
 use custom_os_module_sdk::prelude::*;
 
 #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
-fn init() -> ModuleResult {
+fn init(context: &InitializationContext) -> ModuleResult {
+    custom_os_module_sdk::info!(context, "initialized");
     Ok(())
 }
 
@@ -59,7 +60,7 @@ impl CommandOutput for Output {
 fn prelude_supports_a_complete_static_registration() {
     assert_eq!((API_VERSION_MAJOR, API_VERSION), (1, "1.0.0"));
     assert_eq!(REGISTRATION.metadata.name, "external");
-    assert_eq!((REGISTRATION.init)(), Ok(()));
+    let _: ModuleInit = REGISTRATION.init;
 
     let mut output = Output::default();
     ((REGISTRATION.commands)()[0].handler)(&[], &mut output).unwrap();

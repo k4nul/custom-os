@@ -100,7 +100,7 @@ macro_rules! console_println {
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
-fn module_init() -> ModuleResult {
+fn module_init(_context: &module_api::InitializationContext) -> ModuleResult {
     // A framebuffer is optional in headless boots; serial remains available.
     Ok(())
 }

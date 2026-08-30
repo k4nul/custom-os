@@ -161,9 +161,19 @@ fn install_and_initialize(
             "generated module configurations could not be installed"
         ));
     }
+    if module_api::install_log_provider(logger_module::log_from_module_sdk).is_err() {
+        fatal_boot(format_args!(
+            "module logging provider was already installed"
+        ));
+    }
 
     for registration in registrations {
-        let result = (registration.init)();
+        let context = module_api::initialization_context(
+            registration.metadata.name,
+            module_api::runtime_info().unwrap_or(RuntimeInfo::DEVELOPMENT),
+            module_api::module_configuration(registration.metadata.name),
+        );
+        let result = (registration.init)(&context);
         module_api::record_init_result(registration.metadata.name, &result);
         match result {
             Ok(()) => logger_module::log(
@@ -594,7 +604,7 @@ mod tests {
     use super::{has_module, validate_registration_order};
 
     #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
-    fn init() -> ModuleResult {
+    fn init(_context: &module_api::InitializationContext) -> ModuleResult {
         Ok(())
     }
 

@@ -126,6 +126,21 @@ pub fn log(level: Level, module: &str, message: fmt::Arguments<'_>) {
     }
 }
 
+/// Adapter installed behind the public module SDK logging boundary.
+pub fn log_from_module_sdk(level: module_api::LogLevel, module: &str, message: fmt::Arguments<'_>) {
+    log(sdk_level(level), module, message);
+}
+
+const fn sdk_level(level: module_api::LogLevel) -> Level {
+    match level {
+        module_api::LogLevel::Error => Level::Error,
+        module_api::LogLevel::Warn => Level::Warn,
+        module_api::LogLevel::Info => Level::Info,
+        module_api::LogLevel::Debug => Level::Debug,
+        module_api::LogLevel::Trace => Level::Trace,
+    }
+}
+
 /// Panic-safe record output. Both sinks use non-blocking panic paths.
 pub fn panic_log(module: &str, message: fmt::Arguments<'_>) {
     let record = Record {
@@ -198,7 +213,7 @@ macro_rules! trace {
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
-fn module_init() -> ModuleResult {
+fn module_init(_context: &module_api::InitializationContext) -> ModuleResult {
     Ok(())
 }
 
@@ -227,7 +242,7 @@ pub const REGISTRATION: ModuleRegistration = ModuleRegistration {
 mod tests {
     use core::fmt::Write;
 
-    use super::{CONSOLE_ENABLED, Level, Record, SERIAL_ENABLED, configure, max_level};
+    use super::{CONSOLE_ENABLED, Level, Record, SERIAL_ENABLED, configure, max_level, sdk_level};
     use core::sync::atomic::Ordering;
 
     #[test]
@@ -247,6 +262,15 @@ mod tests {
     fn parses_levels_case_insensitively() {
         assert_eq!("DEBUG".parse(), Ok(Level::Debug));
         assert!("verbose".parse::<Level>().is_err());
+    }
+
+    #[test]
+    fn maps_every_sdk_log_level_without_changing_severity() {
+        assert_eq!(sdk_level(module_api::LogLevel::Error), Level::Error);
+        assert_eq!(sdk_level(module_api::LogLevel::Warn), Level::Warn);
+        assert_eq!(sdk_level(module_api::LogLevel::Info), Level::Info);
+        assert_eq!(sdk_level(module_api::LogLevel::Debug), Level::Debug);
+        assert_eq!(sdk_level(module_api::LogLevel::Trace), Level::Trace);
     }
 
     #[test]

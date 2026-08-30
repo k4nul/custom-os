@@ -366,7 +366,7 @@ fn commands() -> &'static [ShellCommand] {
 }
 
 #[allow(clippy::unnecessary_wraps)]
-fn init() -> ModuleResult {
+fn init(_context: &module_api::InitializationContext) -> ModuleResult {
     Ok(())
 }
 

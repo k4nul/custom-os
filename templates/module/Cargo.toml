@@ -9,4 +9,4 @@ name = "custom_os_user_module_{{MODULE_CRATE_NAME}}"
 path = "src/lib.rs"
 
 [dependencies]
-custom-os-module-api = { path = "../../.custom-os/framework/crates/module-api" }
+custom-os-module-sdk = { path = "../../.custom-os/framework/crates/module-sdk" }
