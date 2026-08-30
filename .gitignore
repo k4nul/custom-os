@@ -1,0 +1,9 @@
+/target/
+**/target/
+.custom-os/
+.qemu/
+.codex/
+*.log
+*.swp
+.DS_Store
+
