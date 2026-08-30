@@ -51,9 +51,29 @@ impl Project {
     }
 
     pub fn load_with_options(root: &Path, options: &ProjectLoadOptions) -> Result<Self, String> {
+        Self::load_internal(root, None, options)
+    }
+
+    pub(crate) fn load_candidate(
+        root: &Path,
+        config: &OsConfig,
+        options: &ProjectLoadOptions,
+    ) -> Result<Self, String> {
+        config.validate().map_err(|error| error.to_string())?;
+        Self::load_internal(root, Some(config.clone()), options)
+    }
+
+    fn load_internal(
+        root: &Path,
+        candidate_config: Option<OsConfig>,
+        options: &ProjectLoadOptions,
+    ) -> Result<Self, String> {
         let root = canonical_directory(root, "project")?;
         let framework_root = framework_root_for_project(&root)?;
-        let config = OsConfig::load(root.join(CONFIG_FILE)).map_err(|error| error.to_string())?;
+        let config = match candidate_config {
+            Some(config) => config,
+            None => OsConfig::load(root.join(CONFIG_FILE)).map_err(|error| error.to_string())?,
+        };
 
         let profile_roots =
             existing_roots([framework_root.join("profiles"), root.join("profiles")]);

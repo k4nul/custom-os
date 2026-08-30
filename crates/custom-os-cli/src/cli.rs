@@ -73,8 +73,15 @@ pub enum ProfileCommand {
 #[derive(Debug, Subcommand)]
 pub enum ModuleCommand {
     List,
+    /// Print the resolved module graph (alias of `custom-os graph`).
+    Graph(GraphArgs),
+    /// Enable a built-in or project-local module by name.
     Add {
         module: String,
+    },
+    /// Validate and install a built-in, local-path, or Git module source.
+    Install {
+        source: String,
     },
     Remove {
         module: String,
@@ -84,6 +91,29 @@ pub enum ModuleCommand {
         /// Create an independent schema-2 module outside an OS project.
         #[arg(long)]
         external: bool,
+    },
+    /// Resolve the active module graph and write custom-os.lock.
+    Lock,
+    /// Verify installed module identities against custom-os.lock.
+    Verify {
+        name: Option<String>,
+        #[arg(long, conflicts_with = "name")]
+        all: bool,
+    },
+    /// Populate the locked Git module cache without changing selectors.
+    Fetch {
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Refresh one or all configured Git selectors and rewrite custom-os.lock.
+    Update {
+        name: Option<String>,
+    },
+    /// Inspect a module source without changing the project.
+    Check {
+        source: String,
+        #[arg(long)]
+        offline: bool,
     },
 }
 
@@ -121,9 +151,84 @@ mod tests {
             } if name == "metrics"
         ));
     }
+
+    #[test]
+    fn parses_source_aware_module_commands() {
+        let install = Cli::try_parse_from([
+            "custom-os",
+            "module",
+            "install",
+            "git+https://example.com/modules/greeting?tag=v1.0.0",
+        ])
+        .unwrap();
+        assert!(matches!(
+            install.command,
+            Command::Module {
+                command: ModuleCommand::Install { source },
+            } if source.ends_with("?tag=v1.0.0")
+        ));
+
+        let verify = Cli::try_parse_from(["custom-os", "module", "verify", "greeting"]).unwrap();
+        assert!(matches!(
+            verify.command,
+            Command::Module {
+                command: ModuleCommand::Verify {
+                    name: Some(name),
+                    all: false,
+                },
+            } if name == "greeting"
+        ));
+
+        let fetch = Cli::try_parse_from(["custom-os", "module", "fetch", "--offline"]).unwrap();
+        assert!(matches!(
+            fetch.command,
+            Command::Module {
+                command: ModuleCommand::Fetch { offline: true },
+            }
+        ));
+
+        let update = Cli::try_parse_from(["custom-os", "module", "update"]).unwrap();
+        assert!(matches!(
+            update.command,
+            Command::Module {
+                command: ModuleCommand::Update { name: None },
+            }
+        ));
+
+        let check =
+            Cli::try_parse_from(["custom-os", "module", "check", "../greeting", "--offline"])
+                .unwrap();
+        assert!(matches!(
+            check.command,
+            Command::Module {
+                command: ModuleCommand::Check {
+                    source,
+                    offline: true,
+                },
+            } if source == "../greeting"
+        ));
+
+        let graph =
+            Cli::try_parse_from(["custom-os", "module", "graph", "--format", "dot"]).unwrap();
+        assert!(matches!(
+            graph.command,
+            Command::Module {
+                command: ModuleCommand::Graph(GraphArgs {
+                    format: GraphFormat::Dot,
+                }),
+            }
+        ));
+    }
+
+    #[test]
+    fn verify_rejects_a_name_together_with_all() {
+        let error = Cli::try_parse_from(["custom-os", "module", "verify", "greeting", "--all"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum GraphFormat {
     Text,
     Json,

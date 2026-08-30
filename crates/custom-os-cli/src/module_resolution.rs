@@ -9,9 +9,9 @@ use custom_os_config::{
     ResolvedGraph,
 };
 use custom_os_module_package::{
-    GitSource, InstallSource, LOCK_FILE, LOCK_SCHEMA_VERSION, LockedDependency, LockedFramework,
-    LockedModule, LockedModuleSource, ModuleCache, ModuleLock, PackageContract, SourcePolicy,
-    hash_file, hash_tree, inspect_package, parse_install_source, resolve_path_source,
+    GitSelector, GitSource, InstallSource, LOCK_FILE, LOCK_SCHEMA_VERSION, LockedDependency,
+    LockedFramework, LockedModule, LockedModuleSource, ModuleCache, ModuleLock, PackageContract,
+    SourcePolicy, hash_file, hash_tree, inspect_package, parse_install_source, resolve_path_source,
 };
 use sha2::{Digest, Sha256};
 
@@ -39,6 +39,34 @@ pub(crate) struct ResolvedModuleSource {
     pub manifest_hash: String,
     pub content_hash: String,
     pub external: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum InspectedInstallSource {
+    BuiltIn(String),
+    External {
+        manifest: Box<ModuleManifest>,
+        canonical_source: String,
+        resolved: ResolvedModuleSource,
+    },
+}
+
+impl InspectedInstallSource {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::BuiltIn(name) => name,
+            Self::External { manifest, .. } => &manifest.name,
+        }
+    }
+
+    pub(crate) fn canonical_source(&self) -> Option<&str> {
+        match self {
+            Self::BuiltIn(_) => None,
+            Self::External {
+                canonical_source, ..
+            } => Some(canonical_source),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -72,7 +100,7 @@ pub(crate) fn resolve(
         return Err("refreshing Git modules requires an explicit lock update operation".into());
     }
 
-    let loaded_lock = load_optional_lock(&lock_path(project_root))?;
+    let loaded_lock = load_optional_lock(&lock_path(project_root), options.allow_lock_update)?;
     let config_source = config.to_toml_string().map_err(|error| error.to_string())?;
     let config_hash = hash_bytes(config_source.as_bytes());
     if let Some(lock) = &loaded_lock
@@ -288,8 +316,75 @@ pub(crate) fn source_policy(
     Ok(policy)
 }
 
-fn load_optional_lock(path: &Path) -> Result<Option<ModuleLock>, String> {
+pub(crate) fn inspect_install_source(
+    project_root: &Path,
+    source_specification: &str,
+    configured_policy: &ModuleSourcePolicy,
+    offline: bool,
+) -> Result<InspectedInstallSource, String> {
+    let project_root = canonical_directory(project_root, "project")?;
+    let policy = source_policy(configured_policy, offline)?;
+    match parse_install_source(source_specification)? {
+        InstallSource::BuiltIn(name) => Ok(InspectedInstallSource::BuiltIn(name)),
+        InstallSource::Path(source) => {
+            let source = resolve_path_source(&project_root, &source, &policy)?;
+            let manifest_path = source.root.join("custom-os-module.toml");
+            let manifest = load_external_manifest_source(&manifest_path)?;
+            let package = inspect_external_package(&source.root, &manifest, &policy)?;
+            let resolved = ResolvedModuleSource {
+                source_root: source.root,
+                crate_root: package.root,
+                locked_source: LockedModuleSource::Path {
+                    path: source.lock_path.clone(),
+                },
+                manifest_hash: hash_file(&manifest_path)?,
+                content_hash: source.digest.sha256,
+                external: true,
+            };
+            Ok(InspectedInstallSource::External {
+                manifest: Box::new(manifest),
+                canonical_source: canonical_path_source(&source.lock_path)?,
+                resolved,
+            })
+        }
+        InstallSource::Git(source) => {
+            let cache = ModuleCache::from_environment()?;
+            let commit = cache.resolve_commit(&source, &policy)?;
+            let (source_root, digest) = cache.materialize_git(&source, &commit, None, &policy)?;
+            let manifest_path = source_root.join("custom-os-module.toml");
+            let manifest = load_external_manifest_source(&manifest_path)?;
+            let package = inspect_external_package(&source_root, &manifest, &policy)?;
+            let resolved = ResolvedModuleSource {
+                source_root,
+                crate_root: package.root,
+                locked_source: locked_git_source(&source, commit),
+                manifest_hash: hash_file(&manifest_path)?,
+                content_hash: digest.sha256,
+                external: true,
+            };
+            Ok(InspectedInstallSource::External {
+                manifest: Box::new(manifest),
+                canonical_source: canonical_git_source(&source)?,
+                resolved,
+            })
+        }
+    }
+}
+
+fn load_optional_lock(path: &Path, allow_rewrite: bool) -> Result<Option<ModuleLock>, String> {
     match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => Err(format!(
+            "module lock {} must be a regular non-symlink file",
+            path.display()
+        )),
+        Ok(_) if allow_rewrite => {
+            let source = fs::read_to_string(path)
+                .map_err(|error| format!("cannot read module lock {}: {error}", path.display()))?;
+            let lock: ModuleLock = toml::from_str(&source)
+                .map_err(|error| format!("invalid module lock {}: {error}", path.display()))?;
+            lock.validate()?;
+            Ok(Some(lock))
+        }
         Ok(_) => ModuleLock::load(path).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!(
@@ -299,13 +394,19 @@ fn load_optional_lock(path: &Path) -> Result<Option<ModuleLock>, String> {
     }
 }
 
-fn load_external_manifest(name: &str, path: &Path) -> Result<ModuleManifest, String> {
+fn load_external_manifest_source(path: &Path) -> Result<ModuleManifest, String> {
     let manifest = ModuleManifest::load(path).map_err(|error| error.to_string())?;
     if manifest.schema_version != MODULE_MANIFEST_SCHEMA_VERSION {
         return Err(format!(
-            "external module `{name}` must use manifest schema {MODULE_MANIFEST_SCHEMA_VERSION}"
+            "external module `{}` must use manifest schema {MODULE_MANIFEST_SCHEMA_VERSION}",
+            manifest.name
         ));
     }
+    Ok(manifest)
+}
+
+fn load_external_manifest(name: &str, path: &Path) -> Result<ModuleManifest, String> {
+    let manifest = load_external_manifest_source(path)?;
     if manifest.name != name {
         return Err(format!(
             "source declared as module `{name}` contains manifest for `{}`",
@@ -313,6 +414,39 @@ fn load_external_manifest(name: &str, path: &Path) -> Result<ModuleManifest, Str
         ));
     }
     Ok(manifest)
+}
+
+fn canonical_path_source(path: &Path) -> Result<String, String> {
+    let source = path
+        .to_str()
+        .ok_or_else(|| "module source path is not portable UTF-8".to_owned())?;
+    if source.starts_with('.') || source.contains(['/', '\\']) {
+        Ok(source.to_owned())
+    } else {
+        Ok(format!("./{source}"))
+    }
+}
+
+fn canonical_git_source(source: &GitSource) -> Result<String, String> {
+    let mut parameters = Vec::new();
+    match &source.selector {
+        GitSelector::Head => {}
+        GitSelector::Revision(revision) => parameters.push(format!("rev={revision}")),
+        GitSelector::Tag(tag) => parameters.push(format!("tag={tag}")),
+        GitSelector::Branch(branch) => parameters.push(format!("branch={branch}")),
+    }
+    if let Some(subdirectory) = &source.subdirectory {
+        let subdirectory = subdirectory
+            .to_str()
+            .ok_or_else(|| "Git package subdirectory must be portable UTF-8".to_owned())?;
+        parameters.push(format!("subdir={subdirectory}"));
+    }
+    let mut specification = format!("git+{}", source.repository);
+    if !parameters.is_empty() {
+        specification.push('?');
+        specification.push_str(&parameters.join("&"));
+    }
+    Ok(specification)
 }
 
 fn inspect_external_package(
@@ -784,6 +918,29 @@ mod tests {
         let built_in_crate =
             resolve_crate_root(&framework_root, &source_root, &manifest, true).unwrap();
         assert_eq!(built_in_crate, framework_root.join("modules/serial"));
+    }
+
+    #[test]
+    fn install_sources_are_serialized_canonically() {
+        assert_eq!(
+            canonical_path_source(Path::new("greeting")).unwrap(),
+            "./greeting"
+        );
+        assert_eq!(
+            canonical_path_source(Path::new("../greeting")).unwrap(),
+            "../greeting"
+        );
+
+        let InstallSource::Git(source) = parse_install_source(
+            "git+https://EXAMPLE.com/team/greeting.git?subdir=module&branch=stable",
+        )
+        .unwrap() else {
+            panic!("expected Git source");
+        };
+        assert_eq!(
+            canonical_git_source(&source).unwrap(),
+            "git+https://example.com/team/greeting?branch=stable&subdir=module"
+        );
     }
 
     fn project_config() -> &'static str {
