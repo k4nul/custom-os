@@ -30,6 +30,12 @@ jobs:
         run: scripts/validate.sh
       - name: Require all QEMU smoke tests
         run: scripts/check-examples.sh --boot
+      - name: Rebuild distributable artifacts
+        run: |
+          scripts/check-examples.sh --build
+          for profile in minimal developer agentic; do
+            cargo run --quiet -p custom-os-cli -- --project "examples/$profile" doctor
+          done
       - name: Package verified artifacts
         run: |
           mkdir -p release
