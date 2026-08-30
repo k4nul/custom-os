@@ -25,6 +25,11 @@ fn generated_project_supports_module_graph_and_docs_workflow() {
 
     let project = temporary.path().join("workflow-os");
     assert!(
+        fs::read_to_string(project.join("Cargo.lock"))
+            .unwrap()
+            .contains("workflow-os-module-hello")
+    );
+    assert!(
         fs::read_to_string(project.join("Cargo.toml"))
             .unwrap()
             .contains("exclude = [\".custom-os\"]")
