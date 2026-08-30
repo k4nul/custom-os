@@ -1,0 +1,5 @@
+schema = 1
+name = "minimal"
+description = "The smallest configuration that boots and reports success over serial and console."
+modules = ["serial", "logger", "memory", "console"]
+kernel_features = []

@@ -1,0 +1,6 @@
+schema = 1
+name = "agentic"
+description = "Deterministic intent, consent, execution, and audit experiments on top of the developer profile."
+extends = "developer"
+modules = ["agent-runtime", "consent", "audit"]
+kernel_features = []

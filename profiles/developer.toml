@@ -1,0 +1,6 @@
+schema = 1
+name = "developer"
+description = "Interactive module development with devices, RAM filesystem, shell, and diagnostics."
+extends = "minimal"
+modules = ["interrupts", "timer", "keyboard", "ramfs", "shell", "diagnostics"]
+kernel_features = ["interrupts", "keyboard", "shell", "timer"]
