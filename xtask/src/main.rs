@@ -10,53 +10,39 @@ const ARTIFACTS_DIR: &str = ".custom-os/artifacts";
 const REMAPPED_PROJECT_ROOT: &str = "/custom-os/project";
 const REMAPPED_FRAMEWORK_ROOT: &str = "/custom-os/framework";
 
-#[derive(Clone, Copy)]
-enum Presence {
-    Required,
-    Optional,
-}
-
 struct ArtifactSpec {
     label: &'static str,
     relative_path: &'static str,
-    presence: Presence,
 }
 
 const ARTIFACTS: &[ArtifactSpec] = &[
     ArtifactSpec {
         label: "generated active configuration",
         relative_path: ".custom-os/active-config.toml",
-        presence: Presence::Required,
     },
     ArtifactSpec {
         label: "generated module registry",
         relative_path: ".custom-os/module-registry.json",
-        presence: Presence::Required,
     },
     ArtifactSpec {
         label: "module lock",
         relative_path: "custom-os.lock",
-        presence: Presence::Optional,
     },
     ArtifactSpec {
         label: "kernel",
         relative_path: ".custom-os/artifacts/custom-os-kernel",
-        presence: Presence::Required,
     },
     ArtifactSpec {
         label: "artifact manifest",
         relative_path: ".custom-os/artifact-manifest.json",
-        presence: Presence::Optional,
     },
     ArtifactSpec {
         label: "CycloneDX SBOM",
         relative_path: ".custom-os/artifacts/custom-os.cdx.json",
-        presence: Presence::Optional,
     },
     ArtifactSpec {
         label: "artifact checksums",
         relative_path: ".custom-os/artifacts/SHA256SUMS",
-        presence: Presence::Optional,
     },
 ];
 
@@ -69,11 +55,24 @@ struct ComparedArtifact {
 
 struct ScratchRoot {
     path: PathBuf,
+    preserve: bool,
+}
+
+struct BuildSlot {
+    path: PathBuf,
 }
 
 impl Drop for ScratchRoot {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        if !self.preserve {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+impl Drop for BuildSlot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.path);
     }
 }
 
@@ -146,17 +145,29 @@ fn run_compare_builds(extra: &[OsString]) -> Result<(), String> {
         None => workspace.join("examples/minimal"),
     };
     let project = canonical_project(&project)?;
-    let epoch = source_date_epoch(&workspace)?;
+    let framework_revision = git_revision(&workspace)?;
+    let epoch = source_date_epoch(&workspace, &framework_revision)?;
     let executable = std::env::current_exe()
         .map_err(|error| format!("cannot locate the running xtask executable: {error}"))?;
     let build_flags = available_build_flags(&executable)?;
     let scratch = ScratchRoot {
         path: create_scratch_root()?,
+        preserve: std::env::var_os("CUSTOM_OS_KEEP_COMPARE_BUILDS").is_some(),
     };
     let first = scratch.path.join("build-a");
     let second = scratch.path.join("build-b");
+    let first_framework = scratch.path.join("framework-a");
+    let second_framework = scratch.path.join("framework-b");
     copy_clean_project(&project, &first)?;
     copy_clean_project(&project, &second)?;
+    clone_framework(&workspace, &first_framework, &framework_revision)?;
+    clone_framework(&workspace, &second_framework, &framework_revision)?;
+    let build_slot = acquire_build_slot()?;
+    let active_project = build_slot.path.join("project");
+    let active_framework = build_slot.path.join("framework");
+    if scratch.preserve {
+        println!("preserving comparison roots: {}", scratch.path.display());
+    }
 
     println!("source project: {}", project.display());
     println!("SOURCE_DATE_EPOCH: {epoch}");
@@ -169,9 +180,25 @@ fn run_compare_builds(extra: &[OsString]) -> Result<(), String> {
         }
     );
     println!("building clean copy A");
-    run_deterministic_build(&executable, &first, &workspace, &epoch, &build_flags)?;
+    run_staged_build(
+        &executable,
+        &first,
+        &first_framework,
+        &active_project,
+        &active_framework,
+        &epoch,
+        &build_flags,
+    )?;
     println!("building clean copy B");
-    run_deterministic_build(&executable, &second, &workspace, &epoch, &build_flags)?;
+    run_staged_build(
+        &executable,
+        &second,
+        &second_framework,
+        &active_project,
+        &active_framework,
+        &epoch,
+        &build_flags,
+    )?;
 
     let compared = compare_build_outputs(&first, &second)?;
     for artifact in &compared {
@@ -245,6 +272,30 @@ fn create_scratch_root() -> Result<PathBuf, String> {
     Err("cannot allocate a unique comparison directory".into())
 }
 
+fn acquire_build_slot() -> Result<BuildSlot, String> {
+    let path = std::env::var_os("CUSTOM_OS_REPRODUCIBLE_BUILD_SLOT").map_or_else(
+        || std::env::temp_dir().join("custom-os-reproducible-build-slot"),
+        PathBuf::from,
+    );
+    fs::create_dir(&path).map_err(|error| {
+        format!(
+            "cannot acquire stable reproducibility build slot {}: {error}; another comparison may be running or a prior interrupted run may require inspection",
+            path.display()
+        )
+    })?;
+    let path = match path.canonicalize() {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = fs::remove_dir(&path);
+            return Err(format!(
+                "cannot resolve build slot {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    Ok(BuildSlot { path })
+}
+
 fn copy_clean_project(source: &Path, destination: &Path) -> Result<(), String> {
     fs::create_dir(destination).map_err(|error| {
         format!(
@@ -253,6 +304,42 @@ fn copy_clean_project(source: &Path, destination: &Path) -> Result<(), String> {
         )
     })?;
     copy_directory_contents(source, destination)
+}
+
+fn clone_framework(source: &Path, destination: &Path, revision: &str) -> Result<(), String> {
+    let status = Command::new("git")
+        .args([
+            "clone",
+            "--quiet",
+            "--local",
+            "--no-hardlinks",
+            "--no-tags",
+            "--no-checkout",
+        ])
+        .arg(source)
+        .arg(destination)
+        .status()
+        .map_err(|error| format!("cannot start local framework clone: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "cannot clone clean framework tree from {} to {}: {status}",
+            source.display(),
+            destination.display()
+        ));
+    }
+    let status = Command::new("git")
+        .args(["checkout", "--quiet", "--detach", revision])
+        .current_dir(destination)
+        .status()
+        .map_err(|error| format!("cannot start framework checkout: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "cannot check out framework revision {revision} in {}: {status}",
+            destination.display()
+        ))
+    }
 }
 
 fn copy_directory_contents(source: &Path, destination: &Path) -> Result<(), String> {
@@ -340,7 +427,28 @@ fn available_build_flags(executable: &Path) -> Result<Vec<&'static str>, String>
         .collect())
 }
 
-fn source_date_epoch(workspace: &Path) -> Result<String, String> {
+fn git_revision(workspace: &Path) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(workspace)
+        .output()
+        .map_err(|error| format!("cannot inspect framework Git revision: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot inspect framework Git revision (status {})",
+            output.status
+        ));
+    }
+    let revision = String::from_utf8(output.stdout)
+        .map_err(|_| "framework Git revision is not UTF-8".to_owned())?;
+    let revision = revision.trim();
+    if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("framework Git revision is not a full object ID".into());
+    }
+    Ok(revision.to_owned())
+}
+
+fn source_date_epoch(workspace: &Path, revision: &str) -> Result<String, String> {
     if let Some(value) = std::env::var_os("SOURCE_DATE_EPOCH") {
         let value = value
             .into_string()
@@ -352,13 +460,13 @@ fn source_date_epoch(workspace: &Path) -> Result<String, String> {
     }
 
     let output = Command::new("git")
-        .args(["show", "-s", "--format=%ct", "HEAD"])
+        .args(["show", "-s", "--format=%ct", revision])
         .current_dir(workspace)
         .output()
         .map_err(|error| format!("cannot derive SOURCE_DATE_EPOCH from Git: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "cannot derive SOURCE_DATE_EPOCH from Git HEAD (status {})",
+            "cannot derive SOURCE_DATE_EPOCH from framework revision {revision} (status {})",
             output.status
         ));
     }
@@ -417,6 +525,60 @@ fn run_deterministic_build(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the two source roots and their stable staging paths are intentionally explicit"
+)]
+fn run_staged_build(
+    executable: &Path,
+    project: &Path,
+    framework: &Path,
+    active_project: &Path,
+    active_framework: &Path,
+    epoch: &str,
+    build_flags: &[&str],
+) -> Result<(), String> {
+    fs::rename(project, active_project).map_err(|error| {
+        format!(
+            "cannot stage project {} at {}: {error}",
+            project.display(),
+            active_project.display()
+        )
+    })?;
+    if let Err(error) = fs::rename(framework, active_framework) {
+        let _ = fs::rename(active_project, project);
+        return Err(format!(
+            "cannot stage framework {} at {}: {error}",
+            framework.display(),
+            active_framework.display()
+        ));
+    }
+
+    let build = run_deterministic_build(
+        executable,
+        active_project,
+        active_framework,
+        epoch,
+        build_flags,
+    );
+    let framework_restore = fs::rename(active_framework, framework).map_err(|error| {
+        format!(
+            "cannot restore framework {} to {}: {error}",
+            active_framework.display(),
+            framework.display()
+        )
+    });
+    let project_restore = fs::rename(active_project, project).map_err(|error| {
+        format!(
+            "cannot restore project {} to {}: {error}",
+            active_project.display(),
+            project.display()
+        )
+    });
+
+    build.and(framework_restore).and(project_restore)
+}
+
 fn deterministic_command(
     executable: &Path,
     project: &Path,
@@ -456,14 +618,11 @@ fn deterministic_command(
 fn compare_build_outputs(first: &Path, second: &Path) -> Result<Vec<ComparedArtifact>, String> {
     let mut compared = Vec::new();
     for artifact in ARTIFACTS {
-        if let Some(result) = compare_file(
+        compared.push(compare_file(
             artifact.label,
             &first.join(artifact.relative_path),
             &second.join(artifact.relative_path),
-            artifact.presence,
-        )? {
-            compared.push(result);
-        }
+        )?);
     }
 
     let first_image = find_uefi_image(first, "build A")?;
@@ -475,15 +634,7 @@ fn compare_build_outputs(first: &Path, second: &Path) -> Result<Vec<ComparedArti
             second_image.display()
         ));
     }
-    compared.push(
-        compare_file(
-            "UEFI image",
-            &first_image,
-            &second_image,
-            Presence::Required,
-        )?
-        .expect("required files always produce a comparison"),
-    );
+    compared.push(compare_file("UEFI image", &first_image, &second_image)?);
     Ok(compared)
 }
 
@@ -524,36 +675,30 @@ fn find_uefi_image(project: &Path, build: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn compare_file(
-    label: &str,
-    first: &Path,
-    second: &Path,
-    presence: Presence,
-) -> Result<Option<ComparedArtifact>, String> {
+fn compare_file(label: &str, first: &Path, second: &Path) -> Result<ComparedArtifact, String> {
     let first_exists = path_exists(first)?;
     let second_exists = path_exists(second)?;
-    match (presence, first_exists, second_exists) {
-        (Presence::Optional, false, false) => return Ok(None),
-        (_, false, false) => {
+    match (first_exists, second_exists) {
+        (false, false) => {
             return Err(format!(
                 "required artifact `{label}` is missing from both builds: {} and {}",
                 first.display(),
                 second.display()
             ));
         }
-        (_, false, true) => {
+        (false, true) => {
             return Err(format!(
                 "artifact `{label}` is missing from build A but exists in build B: {}",
                 second.display()
             ));
         }
-        (_, true, false) => {
+        (true, false) => {
             return Err(format!(
                 "artifact `{label}` exists in build A but is missing from build B: {}",
                 first.display()
             ));
         }
-        (_, true, true) => {}
+        (true, true) => {}
     }
 
     let first_metadata = require_regular_file(first, &format!("build A {label}"))?;
@@ -572,11 +717,11 @@ fn compare_file(
             "reproducibility mismatch for `{label}` despite equal SHA-256 digests; byte streams differ"
         ));
     }
-    Ok(Some(ComparedArtifact {
+    Ok(ComparedArtifact {
         label: label.to_owned(),
         sha256: first_hash,
         bytes: first_metadata.len(),
-    }))
+    })
 }
 
 fn path_exists(path: &Path) -> Result<bool, String> {
@@ -681,6 +826,7 @@ mod tests {
     fn test_root() -> ScratchRoot {
         ScratchRoot {
             path: create_scratch_root().unwrap(),
+            preserve: false,
         }
     }
 
@@ -699,9 +845,7 @@ mod tests {
         write_file(&first, b"abc");
         write_file(&second, b"abc");
 
-        let compared = compare_file("fixture", &first, &second, Presence::Required)
-            .unwrap()
-            .unwrap();
+        let compared = compare_file("fixture", &first, &second).unwrap();
         assert_eq!(compared.bytes, 3);
         assert_eq!(
             compared.sha256,
@@ -717,22 +861,22 @@ mod tests {
         write_file(&first, b"a");
         write_file(&second, b"b");
 
-        let error = compare_file("fixture", &first, &second, Presence::Required).unwrap_err();
+        let error = compare_file("fixture", &first, &second).unwrap_err();
         assert!(error.contains("reproducibility mismatch for `fixture`"));
         assert!(error.contains("ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"));
         assert!(error.contains("3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d"));
     }
 
     #[test]
-    fn required_and_asymmetric_optional_files_are_rejected() {
+    fn missing_files_are_rejected() {
         let scratch = test_root();
         let first = scratch.path.join("first");
         let second = scratch.path.join("second");
-        let error = compare_file("required", &first, &second, Presence::Required).unwrap_err();
+        let error = compare_file("required", &first, &second).unwrap_err();
         assert!(error.contains("missing from both builds"));
 
         write_file(&first, b"only one");
-        let error = compare_file("optional", &first, &second, Presence::Optional).unwrap_err();
+        let error = compare_file("required", &first, &second).unwrap_err();
         assert!(error.contains("exists in build A but is missing from build B"));
     }
 
@@ -742,10 +886,7 @@ mod tests {
         let first = scratch.path.join("first");
         let second = scratch.path.join("second");
         for root in [&first, &second] {
-            for artifact in ARTIFACTS
-                .iter()
-                .filter(|artifact| matches!(artifact.presence, Presence::Required))
-            {
+            for artifact in ARTIFACTS {
                 write_file(
                     &root.join(artifact.relative_path),
                     artifact.label.as_bytes(),
@@ -758,7 +899,16 @@ mod tests {
         }
 
         let compared = compare_build_outputs(&first, &second).unwrap();
-        assert_eq!(compared.len(), 4);
+        assert_eq!(compared.len(), 8);
+
+        fs::remove_file(second.join(".custom-os/artifacts/custom-os.cdx.json")).unwrap();
+        let error = compare_build_outputs(&first, &second).unwrap_err();
+        assert!(error.contains("CycloneDX SBOM"));
+        assert!(error.contains("missing from build B"));
+        write_file(
+            &second.join(".custom-os/artifacts/custom-os.cdx.json"),
+            b"CycloneDX SBOM",
+        );
 
         write_file(&second.join(".custom-os/module-registry.json"), b"changed");
         let error = compare_build_outputs(&first, &second).unwrap_err();
