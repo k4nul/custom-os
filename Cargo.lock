@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "custom-os-image-builder",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-image-builder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bootloader",
  "tempfile",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-kernel-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bootloader_api",
  "custom-os-module-api",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-agent-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "custom-os-module-audit",
@@ -273,14 +273,14 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "spin",
 ]
 
 [[package]]
 name = "custom-os-module-audit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "spin",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-consent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "custom-os-module-audit",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-console"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "spin",
@@ -305,14 +305,14 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-diagnostics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
 ]
 
 [[package]]
 name = "custom-os-module-interrupts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "custom-os-module-logger",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-keyboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "custom-os-module-interrupts",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-logger"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "custom-os-module-console",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-memory"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "linked_list_allocator",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-package"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "semver",
  "serde",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-ramfs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "spin",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-serial"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "spin",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-shell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "spin",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "custom-os-module-timer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-module-api",
  "custom-os-module-interrupts",
@@ -624,7 +624,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "os-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "semver",
  "serde",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "custom-os-cli",
 ]

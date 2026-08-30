@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "memory"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fixed bounded kernel heap and allocation statistics"
 kind = "kernel-service"
 phase = "memory-ready"

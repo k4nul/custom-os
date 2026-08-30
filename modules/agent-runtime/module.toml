@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "agent-runtime"
-version = "0.1.0"
+version = "0.2.0"
 description = "Deterministic consent-bound RAMFS runtime with fail-closed execution auditing"
 kind = "runtime"
 phase = "runtime-ready"

@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "serial"
-version = "0.1.0"
+version = "0.2.0"
 description = "COM1 serial output for boot diagnostics, logs, and panic reporting"
 kind = "driver"
 phase = "early-boot"

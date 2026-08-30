@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "audit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Bounded, monotonically ordered in-memory audit log"
 kind = "security"
 phase = "runtime-ready"

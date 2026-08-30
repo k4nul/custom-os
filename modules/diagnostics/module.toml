@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "diagnostics"
-version = "0.1.0"
+version = "0.2.0"
 description = "Runtime module, initialization, memory, timer, and build diagnostics"
 kind = "diagnostics"
 phase = "runtime-ready"

@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "interrupts"
-version = "0.1.0"
+version = "0.2.0"
 description = "x86_64 exception IDT and remapped 8259 PIC interrupt dispatch"
 kind = "kernel-service"
 phase = "interrupts-ready"

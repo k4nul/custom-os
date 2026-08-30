@@ -17,7 +17,7 @@ documentation = "https://docs.example.com/custom-os-metrics"
 keywords = ["metrics", "observability"]
 
 [compatibility]
-framework = "^0.1.0"
+framework = "^0.2.0"
 sdk = "^1.0.0"
 architectures = ["x86_64"]
 boot_modes = ["uefi"]
@@ -204,7 +204,7 @@ fn semantic_diagnostics_include_manifest_path_value_expectation_and_example() {
 #[test]
 fn rejects_incompatible_framework_sdk_target_and_toolchain() {
     for invalid in [
-        valid_manifest("metrics").replace("framework = \"^0.1.0\"", "framework = \">=9.0.0\""),
+        valid_manifest("metrics").replace("framework = \"^0.2.0\"", "framework = \">=9.0.0\""),
         valid_manifest("metrics").replace("sdk = \"^1.0.0\"", "sdk = \">=9.0.0\""),
         valid_manifest("metrics").replace(
             "architectures = [\"x86_64\"]",

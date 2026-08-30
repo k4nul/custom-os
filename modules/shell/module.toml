@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "shell"
-version = "0.1.0"
+version = "0.2.0"
 description = "Interactive bounded line editor, tokenizer, scripts, and modular command registry"
 kind = "kernel-service"
 phase = "user-interface-ready"

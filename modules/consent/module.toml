@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "consent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Explicit immutable approval or denial decisions for runtime plans"
 kind = "security"
 phase = "runtime-ready"

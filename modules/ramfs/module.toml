@@ -2,7 +2,7 @@ schema_version = 1
 
 [module]
 name = "ramfs"
-version = "0.1.0"
+version = "0.2.0"
 description = "Bounded in-memory filesystem with safe normalized paths"
 kind = "file-system"
 phase = "filesystem-ready"
