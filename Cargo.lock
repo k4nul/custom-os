@@ -241,7 +241,10 @@ name = "custom-os-image-builder"
 version = "0.2.0"
 dependencies = [
  "bootloader",
+ "gpt",
+ "sha2",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]
