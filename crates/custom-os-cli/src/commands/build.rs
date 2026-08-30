@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use custom_os_config::{ModuleKind, SUPPORTED_KERNEL_FEATURES};
+use custom_os_config::{
+    FRAMEWORK_API_VERSION, GraphEdgeKind, MODULE_MANIFEST_SCHEMA_VERSION, MODULE_SDK_API_VERSION,
+    ModuleKind, SUPPORTED_KERNEL_FEATURES,
+};
 use custom_os_image_builder::{create_uefi_image, validate_kernel_elf};
-use custom_os_module_package::LockedModuleSource;
+use custom_os_module_package::{
+    LOCK_FILE, LOCK_SCHEMA_VERSION, LockedModuleSource, SourcePolicy, hash_tree,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -17,8 +22,11 @@ use crate::project::{Project, canonical_directory};
 
 pub const TOOLCHAIN: &str = "nightly-2026-07-20";
 pub const TARGET: &str = "x86_64-unknown-none";
-const ARTIFACT_SCHEMA: u32 = 2;
+const ARTIFACT_SCHEMA: u32 = 3;
 const CARGO_LOCK_ARTIFACT: &str = "generated-kernel-Cargo.lock";
+const SBOM_ARTIFACT: &str = "custom-os.cdx.json";
+const CYCLONEDX_SPEC_VERSION: &str = "1.5";
+const BOOT_MODE: &str = "uefi";
 const SUPPORTED_TARGET_FEATURES: &[&str] = &["fxsr", "x87"];
 
 #[derive(Clone, Debug)]
@@ -26,28 +34,57 @@ pub(crate) struct BuildOutput {
     pub kernel: PathBuf,
     pub image: PathBuf,
     pub cargo_lock: PathBuf,
+    pub sbom: PathBuf,
     pub manifest: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ArtifactManifest {
     pub schema: u32,
+    pub custom_os_version: String,
     pub os_name: String,
     pub os_version: String,
+    /// Legacy combined project revision retained for artifact consumers.
     pub git_commit: String,
+    pub project_git_commit: String,
+    pub project_dirty: Option<bool>,
+    pub framework_version: String,
+    pub framework_repository: String,
+    pub framework_git_commit: String,
+    pub framework_dirty: Option<bool>,
+    pub framework_content_hash: Option<String>,
+    pub sdk_api_version: String,
+    pub module_manifest_schema: u32,
+    pub module_lock_schema: u32,
     pub rust_toolchain: String,
+    pub host_platform: String,
     pub target: String,
+    pub boot_mode: String,
     pub profile: String,
     pub active_modules: Vec<String>,
+    pub built_in_modules: Vec<String>,
+    pub external_modules: Vec<String>,
     pub module_versions: Vec<ModuleVersion>,
+    pub module_sources: Vec<ArtifactModuleIdentity>,
+    pub capability_graph_hash: String,
     pub config_hash: String,
+    pub module_lock_hash: Option<String>,
+    pub resolved_module_lock_hash: Option<String>,
     pub cargo_lock_hash: String,
     pub kernel_hash: String,
     pub image_hash: String,
+    pub sbom_hash: String,
+    pub reproducible_build: bool,
+    pub build_source_epoch: Option<u64>,
     pub build_time_unix: u64,
+    pub build_workflow_identity: Option<String>,
+    pub provenance_reference: Option<String>,
     pub kernel_path: String,
     pub image_path: String,
     pub cargo_lock_path: String,
+    pub module_lock_path: Option<String>,
+    pub sbom_path: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -56,16 +93,76 @@ pub(crate) struct ModuleVersion {
     pub version: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArtifactModuleIdentity {
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    pub external: bool,
+    pub source: ArtifactModuleSource,
+    pub manifest_hash: String,
+    pub content_hash: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind")]
+pub(crate) enum ArtifactModuleSource {
+    BuiltIn {
+        framework_revision: String,
+    },
+    /// The content hash is the portable identity; host paths stay private.
+    Path,
+    Git {
+        repository: String,
+        commit: String,
+        #[serde(default)]
+        subdirectory: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct GitState {
+    commit: String,
+    dirty: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CargoLockDocument {
+    version: u32,
+    #[serde(default)]
+    package: Vec<CargoLockPackage>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct CargoLockPackage {
+    name: String,
+    version: String,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    checksum: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<String>,
+}
+
+type CargoPackageLookup = BTreeMap<String, Vec<(String, Option<String>, String)>>;
+
 pub fn execute(root: &Path, debug: bool) -> Result<BuildOutput, String> {
     let project = Project::load(root)?;
     let output = build_project(&project, debug)?;
     println!("kernel:  {}", output.kernel.display());
     println!("image:   {}", output.image.display());
     println!("lockfile: {}", output.cargo_lock.display());
+    println!("sbom:     {}", output.sbom.display());
     println!("manifest: {}", output.manifest.display());
     Ok(output)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the build transaction keeps source verification and artifact publication ordered"
+)]
 pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutput, String> {
     project.prepare_framework_link()?;
     let generated = project.generated_dir();
@@ -84,6 +181,7 @@ pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutpu
             artifacts.display()
         )
     })?;
+    let external_source_snapshot = capture_external_source_snapshot(project)?;
 
     let entry_path = generated_kernel.join("entry.rs");
     let manifest_path = generated_kernel.join("Cargo.toml");
@@ -97,6 +195,11 @@ pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutpu
         &lockfile_path,
         &project.root,
         regenerate_lock,
+    )?;
+    verify_external_source_snapshot(
+        project,
+        &external_source_snapshot,
+        "before the kernel build",
     )?;
 
     let snapshot = project
@@ -133,6 +236,11 @@ pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutpu
     if !status.success() {
         return Err(format!("kernel build failed with {status}"));
     }
+    verify_external_source_snapshot(
+        project,
+        &external_source_snapshot,
+        "during the kernel build",
+    )?;
 
     let built_kernel = target_dir
         .join(TARGET)
@@ -150,28 +258,39 @@ pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutpu
     ));
     create_uefi_image(&kernel, &image).map_err(|error| error.to_string())?;
 
-    let artifact_manifest =
-        create_artifact_manifest(project, &snapshot, &cargo_lock, &kernel, &image)?;
+    let module_sources = artifact_module_identities(project)?;
+    let sbom = artifacts.join(SBOM_ARTIFACT);
+    write_atomic(
+        &sbom,
+        &render_cyclonedx_sbom(project, &cargo_lock, &module_sources)?,
+    )?;
+    let artifact_manifest = create_artifact_manifest(
+        project,
+        &snapshot,
+        &cargo_lock,
+        &kernel,
+        &image,
+        &sbom,
+        &module_sources,
+    )?;
     let serialized = serde_json::to_string_pretty(&artifact_manifest)
         .map_err(|error| format!("cannot serialize artifact manifest: {error}"))?;
     let artifact_manifest_path = generated.join("artifact-manifest.json");
     write_atomic(&artifact_manifest_path, &(serialized + "\n"))?;
 
-    let checksum = format!(
-        "{}  {}\n{}  {}\n{}  {}\n",
-        artifact_manifest.cargo_lock_hash,
-        cargo_lock.file_name().unwrap_or_default().to_string_lossy(),
-        artifact_manifest.kernel_hash,
-        kernel.file_name().unwrap_or_default().to_string_lossy(),
-        artifact_manifest.image_hash,
-        image.file_name().unwrap_or_default().to_string_lossy()
-    );
+    let checksum = render_checksums([
+        (&cargo_lock, artifact_manifest.cargo_lock_hash.as_str()),
+        (&kernel, artifact_manifest.kernel_hash.as_str()),
+        (&image, artifact_manifest.image_hash.as_str()),
+        (&sbom, artifact_manifest.sbom_hash.as_str()),
+    ]);
     write_atomic(&artifacts.join("SHA256SUMS"), &checksum)?;
 
     Ok(BuildOutput {
         kernel,
         image,
         cargo_lock,
+        sbom,
         manifest: artifact_manifest_path,
     })
 }
@@ -210,14 +329,28 @@ pub(crate) fn load_verified_artifact(project: &Project) -> Result<BuildOutput, S
     let kernel = resolve_artifact_path(project, &manifest.kernel_path)?;
     let image = resolve_artifact_path(project, &manifest.image_path)?;
     let cargo_lock = resolve_artifact_path(project, &manifest.cargo_lock_path)?;
+    let sbom = resolve_artifact_path(project, &manifest.sbom_path)?;
     verify_hash(&cargo_lock, &manifest.cargo_lock_hash)?;
     verify_hash(&kernel, &manifest.kernel_hash)?;
     verify_hash(&image, &manifest.image_hash)?;
+    verify_hash(&sbom, &manifest.sbom_hash)?;
+    if manifest.capability_graph_hash != capability_graph_hash(project)? {
+        return Err(
+            "the generated image does not match the active capability graph; run `custom-os build`"
+                .into(),
+        );
+    }
+    match (&manifest.module_lock_path, &manifest.module_lock_hash) {
+        (Some(path), Some(hash)) => verify_hash(&resolve_artifact_path(project, path)?, hash)?,
+        (None, None) => {}
+        _ => return Err("artifact manifest contains an incomplete module lock identity".into()),
+    }
     validate_kernel_elf(&kernel).map_err(|error| error.to_string())?;
     Ok(BuildOutput {
         kernel,
         image,
         cargo_lock,
+        sbom,
         manifest: manifest_path,
     })
 }
@@ -441,6 +574,8 @@ fn create_artifact_manifest(
     cargo_lock: &Path,
     kernel: &Path,
     image: &Path,
+    sbom: &Path,
+    module_sources: &[ArtifactModuleIdentity],
 ) -> Result<ArtifactManifest, String> {
     let active_modules = project.graph.init_order().to_vec();
     let module_versions = active_modules
@@ -451,25 +586,692 @@ fn create_artifact_manifest(
             version: manifest.version.clone(),
         })
         .collect();
+    let project_git = git_state(&project.root);
+    let framework_git = git_state(&project.framework_root);
+    let source_epoch = source_date_epoch()?;
+    let (module_lock_path, module_lock_hash) = module_lock_identity(project)?;
+    let resolved_module_lock_hash = project
+        .expected_lock
+        .as_ref()
+        .map(|lock| {
+            lock.to_toml_string()
+                .map(|source| hash_bytes(source.as_bytes()))
+        })
+        .transpose()?;
+    let (framework_version, framework_repository, framework_content_hash) =
+        project.expected_lock.as_ref().map_or_else(
+            || {
+                (
+                    FRAMEWORK_API_VERSION.to_owned(),
+                    env!("CARGO_PKG_REPOSITORY").to_owned(),
+                    None,
+                )
+            },
+            |lock| {
+                (
+                    lock.framework.version.clone(),
+                    lock.framework.repository.clone(),
+                    Some(lock.framework.content_hash.clone()),
+                )
+            },
+        );
+    let built_in_modules = module_sources
+        .iter()
+        .filter(|module| matches!(module.source, ArtifactModuleSource::BuiltIn { .. }))
+        .map(|module| module.name.clone())
+        .collect();
+    let external_modules = module_sources
+        .iter()
+        .filter(|module| module.external)
+        .map(|module| module.name.clone())
+        .collect();
     Ok(ArtifactManifest {
         schema: ARTIFACT_SCHEMA,
+        custom_os_version: env!("CARGO_PKG_VERSION").into(),
         os_name: project.config.os.name.clone(),
         os_version: project.config.os.version.clone(),
-        git_commit: git_commit(&project.root),
+        git_commit: project_git.display_revision(),
+        project_git_commit: project_git.commit,
+        project_dirty: project_git.dirty,
+        framework_version,
+        framework_repository,
+        framework_git_commit: framework_git.commit,
+        framework_dirty: framework_git.dirty,
+        framework_content_hash,
+        sdk_api_version: MODULE_SDK_API_VERSION.into(),
+        module_manifest_schema: MODULE_MANIFEST_SCHEMA_VERSION,
+        module_lock_schema: LOCK_SCHEMA_VERSION,
         rust_toolchain: TOOLCHAIN.into(),
+        host_platform: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         target: TARGET.into(),
+        boot_mode: BOOT_MODE.into(),
         profile: project.config.profile.name.clone(),
         active_modules,
+        built_in_modules,
+        external_modules,
         module_versions,
+        module_sources: module_sources.to_vec(),
+        capability_graph_hash: capability_graph_hash(project)?,
         config_hash: hash_bytes(config_snapshot.as_bytes()),
+        module_lock_hash,
+        resolved_module_lock_hash,
         cargo_lock_hash: hash_file(cargo_lock)?,
         kernel_hash: hash_file(kernel)?,
         image_hash: hash_file(image)?,
-        build_time_unix: build_timestamp()?,
+        sbom_hash: hash_file(sbom)?,
+        reproducible_build: source_epoch.is_some(),
+        build_source_epoch: source_epoch,
+        build_time_unix: build_timestamp(source_epoch)?,
+        build_workflow_identity: build_workflow_identity(),
+        provenance_reference: None,
         cargo_lock_path: project_relative(project, cargo_lock)?,
+        module_lock_path,
         kernel_path: project_relative(project, kernel)?,
         image_path: project_relative(project, image)?,
+        sbom_path: project_relative(project, sbom)?,
     })
+}
+
+impl GitState {
+    fn display_revision(&self) -> String {
+        match self.dirty {
+            Some(true) => format!("{}-dirty", self.commit),
+            Some(false) => self.commit.clone(),
+            None if self.commit == "unknown" => self.commit.clone(),
+            None => format!("{}-status-unknown", self.commit),
+        }
+    }
+}
+
+fn artifact_module_identities(project: &Project) -> Result<Vec<ArtifactModuleIdentity>, String> {
+    if let Some(lock) = &project.expected_lock {
+        let locked = lock
+            .modules
+            .iter()
+            .map(|module| (module.name.as_str(), module))
+            .collect::<BTreeMap<_, _>>();
+        return project
+            .graph
+            .init_order()
+            .iter()
+            .map(|name| {
+                let module = locked.get(name.as_str()).ok_or_else(|| {
+                    format!("resolved module `{name}` is absent from the module lock identity")
+                })?;
+                let external = project
+                    .resolved_sources
+                    .get(name)
+                    .is_some_and(|source| source.external);
+                Ok(ArtifactModuleIdentity {
+                    name: module.name.clone(),
+                    version: module.version.clone(),
+                    license: module.license.clone(),
+                    external,
+                    source: artifact_module_source(&module.source),
+                    manifest_hash: module.manifest_hash.clone(),
+                    content_hash: module.content_hash.clone(),
+                })
+            })
+            .collect();
+    }
+
+    let framework_revision = git_state(&project.framework_root).commit;
+    let framework_modules = project.framework_root.join("modules");
+    let policy = SourcePolicy::default();
+    project
+        .graph
+        .init_order()
+        .iter()
+        .map(|name| {
+            let loaded = project
+                .modules
+                .get(name)
+                .ok_or_else(|| format!("resolved module `{name}` is absent from the catalog"))?;
+            let source_root =
+                canonical_directory(loaded.module_dir(), &format!("module `{name}` source"))?;
+            let built_in = source_root.starts_with(&framework_modules);
+            let source = if built_in {
+                ArtifactModuleSource::BuiltIn {
+                    framework_revision: framework_revision.clone(),
+                }
+            } else {
+                source_root.strip_prefix(&project.root).map_err(|_| {
+                    format!("module `{name}` source escaped the project and framework roots")
+                })?;
+                ArtifactModuleSource::Path
+            };
+            let license = if loaded.manifest.package.license.is_empty() {
+                if built_in { "MIT" } else { "NOASSERTION" }.to_owned()
+            } else {
+                loaded.manifest.package.license.clone()
+            };
+            Ok(ArtifactModuleIdentity {
+                name: name.clone(),
+                version: loaded.manifest.version.clone(),
+                license,
+                external: false,
+                source,
+                manifest_hash: hash_file(&loaded.manifest_path)?,
+                content_hash: hash_tree(&source_root, &policy)?.sha256,
+            })
+        })
+        .collect()
+}
+
+fn artifact_module_source(source: &LockedModuleSource) -> ArtifactModuleSource {
+    match source {
+        LockedModuleSource::BuiltIn { framework_revision } => ArtifactModuleSource::BuiltIn {
+            framework_revision: framework_revision.clone(),
+        },
+        LockedModuleSource::Path { .. } => ArtifactModuleSource::Path,
+        LockedModuleSource::Git {
+            repository,
+            commit,
+            subdirectory,
+        } => ArtifactModuleSource::Git {
+            repository: repository.clone(),
+            commit: commit.clone(),
+            subdirectory: subdirectory.clone(),
+        },
+    }
+}
+
+fn module_lock_identity(project: &Project) -> Result<(Option<String>, Option<String>), String> {
+    let path = project.root.join(LOCK_FILE);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(error) => {
+            return Err(format!(
+                "cannot inspect module lock {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!(
+            "module lock {} must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    Ok((Some(LOCK_FILE.to_owned()), Some(hash_file(&path)?)))
+}
+
+fn capability_graph_hash(project: &Project) -> Result<String, String> {
+    let modules = project
+        .graph
+        .modules()
+        .map(|(name, manifest)| {
+            let mut provides = manifest.provides.clone();
+            let mut requires = manifest.requires.clone();
+            provides.sort();
+            requires.sort();
+            serde_json::json!({
+                "name": name,
+                "provides": provides,
+                "requires": requires,
+            })
+        })
+        .collect::<Vec<_>>();
+    let edges = project
+        .graph
+        .edges()
+        .iter()
+        .filter_map(|edge| match &edge.kind {
+            GraphEdgeKind::Capability { capability } => Some(serde_json::json!({
+                "provider": edge.from,
+                "consumer": edge.to,
+                "capability": capability,
+            })),
+            GraphEdgeKind::Dependency | GraphEdgeKind::OptionalDependency => None,
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_vec(&serde_json::json!({ "modules": modules, "edges": edges }))
+        .map(|source| hash_bytes(&source))
+        .map_err(|error| format!("cannot serialize capability graph: {error}"))
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "CycloneDX components and their dependency graph are serialized together"
+)]
+fn render_cyclonedx_sbom(
+    project: &Project,
+    cargo_lock: &Path,
+    module_sources: &[ArtifactModuleIdentity],
+) -> Result<String, String> {
+    let cargo_source = fs::read_to_string(cargo_lock).map_err(|error| {
+        format!(
+            "cannot read kernel Cargo.lock {}: {error}",
+            cargo_lock.display()
+        )
+    })?;
+    let mut cargo: CargoLockDocument = toml::from_str(&cargo_source).map_err(|error| {
+        format!(
+            "cannot parse kernel Cargo.lock {}: {error}",
+            cargo_lock.display()
+        )
+    })?;
+    if cargo.version != 4 {
+        return Err(format!(
+            "unsupported kernel Cargo.lock format {}; expected 4",
+            cargo.version
+        ));
+    }
+    if cargo.package.is_empty() {
+        return Err(
+            "kernel Cargo.lock contains no packages; refusing to create an empty SBOM".into(),
+        );
+    }
+    cargo.package.sort_by(|left, right| {
+        (
+            &left.name,
+            &left.version,
+            source_fingerprint(left.source.as_deref()),
+        )
+            .cmp(&(
+                &right.name,
+                &right.version,
+                source_fingerprint(right.source.as_deref()),
+            ))
+    });
+
+    let mut cargo_refs = BTreeMap::new();
+    let mut package_lookup = CargoPackageLookup::new();
+    let mut components = Vec::new();
+    for package in &cargo.package {
+        let reference = cargo_bom_ref(package);
+        let identity = (
+            package.name.clone(),
+            package.version.clone(),
+            package.source.clone(),
+        );
+        if cargo_refs.insert(identity, reference.clone()).is_some() {
+            return Err(format!(
+                "kernel Cargo.lock contains duplicate package identity `{} {}`",
+                package.name, package.version
+            ));
+        }
+        package_lookup
+            .entry(package.name.clone())
+            .or_default()
+            .push((
+                package.version.clone(),
+                package.source.clone(),
+                reference.clone(),
+            ));
+        components.push(cargo_component(package, &reference)?);
+    }
+
+    let mut module_refs = BTreeMap::new();
+    for module in module_sources {
+        let reference = format!("urn:custom-os:module:{}@{}", module.name, module.version);
+        if module_refs
+            .insert(module.name.clone(), reference.clone())
+            .is_some()
+        {
+            return Err(format!(
+                "resolved module graph contains duplicate module `{}`",
+                module.name
+            ));
+        }
+        components.push(module_component(module, &reference)?);
+    }
+    components.sort_by(|left, right| component_ref(left).cmp(component_ref(right)));
+
+    let mut dependencies = Vec::new();
+    for package in &cargo.package {
+        let identity = (
+            package.name.clone(),
+            package.version.clone(),
+            package.source.clone(),
+        );
+        let reference = cargo_refs
+            .get(&identity)
+            .expect("Cargo package references were constructed above");
+        let mut depends_on = package
+            .dependencies
+            .iter()
+            .map(|dependency| resolve_cargo_dependency(dependency, &package_lookup))
+            .collect::<Result<Vec<_>, _>>()?;
+        depends_on.sort();
+        depends_on.dedup();
+        dependencies.push(serde_json::json!({
+            "ref": reference,
+            "dependsOn": depends_on,
+        }));
+    }
+    for name in project.graph.init_order() {
+        let reference = module_refs
+            .get(name)
+            .ok_or_else(|| format!("SBOM identity is missing for resolved module `{name}`"))?;
+        let mut depends_on = project
+            .graph
+            .edges()
+            .iter()
+            .filter(|edge| edge.to == *name)
+            .map(|edge| {
+                module_refs.get(&edge.from).cloned().ok_or_else(|| {
+                    format!(
+                        "SBOM identity is missing for module dependency `{}`",
+                        edge.from
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        depends_on.sort();
+        depends_on.dedup();
+        dependencies.push(serde_json::json!({
+            "ref": reference,
+            "dependsOn": depends_on,
+        }));
+    }
+
+    let root_ref = format!(
+        "urn:custom-os:project:{}@{}",
+        project.config.os.name, project.config.os.version
+    );
+    let generated_kernel_refs = package_lookup
+        .get("custom-os-generated-kernel")
+        .ok_or_else(|| {
+            "kernel Cargo.lock does not contain the generated kernel root package".to_owned()
+        })?;
+    if generated_kernel_refs.len() != 1 {
+        return Err("kernel Cargo.lock contains an ambiguous generated kernel package".into());
+    }
+    let mut root_dependencies = vec![generated_kernel_refs[0].2.clone()];
+    root_dependencies.extend(module_refs.values().cloned());
+    root_dependencies.sort();
+    root_dependencies.dedup();
+    dependencies.push(serde_json::json!({
+        "ref": root_ref,
+        "dependsOn": root_dependencies,
+    }));
+    dependencies.sort_by(|left, right| component_ref(left).cmp(component_ref(right)));
+
+    let bom = serde_json::json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": CYCLONEDX_SPEC_VERSION,
+        "version": 1,
+        "metadata": {
+            "component": {
+                "type": "operating-system",
+                "bom-ref": root_ref,
+                "name": project.config.os.name,
+                "version": project.config.os.version,
+                "properties": [
+                    { "name": "custom-os:framework-version", "value": FRAMEWORK_API_VERSION },
+                    { "name": "custom-os:sdk-api-version", "value": MODULE_SDK_API_VERSION },
+                    { "name": "custom-os:target", "value": TARGET },
+                    { "name": "custom-os:boot-mode", "value": BOOT_MODE },
+                ],
+            }
+        },
+        "components": components,
+        "dependencies": dependencies,
+    });
+    serde_json::to_string_pretty(&bom)
+        .map(|source| source + "\n")
+        .map_err(|error| format!("cannot serialize CycloneDX SBOM: {error}"))
+}
+
+fn cargo_component(
+    package: &CargoLockPackage,
+    reference: &str,
+) -> Result<serde_json::Value, String> {
+    let source_kind = match package.source.as_deref() {
+        None => "path",
+        Some(source) if source.starts_with("registry+") => "registry",
+        Some(source) if source.starts_with("git+") => "git",
+        Some(_) => "other",
+    };
+    let mut component = serde_json::json!({
+        "type": "library",
+        "bom-ref": reference,
+        "name": package.name,
+        "version": package.version,
+        "purl": format!("pkg:cargo/{}@{}", package.name, package.version),
+        "properties": [
+            { "name": "custom-os:inventory-kind", "value": "cargo-package" },
+            { "name": "custom-os:cargo-source-kind", "value": source_kind },
+            { "name": "custom-os:cargo-source-fingerprint", "value": source_fingerprint(package.source.as_deref()) },
+        ],
+    });
+    if let Some(checksum) = &package.checksum {
+        validate_sha256(checksum, "Cargo package checksum")?;
+        component
+            .as_object_mut()
+            .expect("a JSON object was constructed")
+            .insert(
+                "hashes".into(),
+                serde_json::json!([{ "alg": "SHA-256", "content": checksum }]),
+            );
+    }
+    Ok(component)
+}
+
+fn module_component(
+    module: &ArtifactModuleIdentity,
+    reference: &str,
+) -> Result<serde_json::Value, String> {
+    validate_sha256(&module.content_hash, "module content hash")?;
+    validate_sha256(&module.manifest_hash, "module manifest hash")?;
+    let (source_kind, mut source_properties, external_references) = match &module.source {
+        ArtifactModuleSource::BuiltIn { framework_revision } => (
+            "built-in",
+            vec![serde_json::json!({
+                "name": "custom-os:framework-revision",
+                "value": framework_revision,
+            })],
+            Vec::new(),
+        ),
+        ArtifactModuleSource::Path => (
+            "path",
+            vec![serde_json::json!({
+                "name": "custom-os:reproducibility-warning",
+                "value": "mutable path source; verify the locked content hash",
+            })],
+            Vec::new(),
+        ),
+        ArtifactModuleSource::Git {
+            repository,
+            commit,
+            subdirectory,
+        } => {
+            let mut properties = vec![serde_json::json!({
+                "name": "custom-os:git-commit",
+                "value": commit,
+            })];
+            if let Some(subdirectory) = subdirectory {
+                if subdirectory.is_absolute() {
+                    return Err(format!(
+                        "module `{}` has an absolute Git subdirectory identity",
+                        module.name
+                    ));
+                }
+                properties.push(serde_json::json!({
+                    "name": "custom-os:git-subdirectory",
+                    "value": subdirectory.to_string_lossy(),
+                }));
+            }
+            (
+                "git",
+                properties,
+                vec![serde_json::json!({
+                    "type": "vcs",
+                    "url": format!("{repository}#{commit}"),
+                })],
+            )
+        }
+    };
+    source_properties.extend([
+        serde_json::json!({ "name": "custom-os:inventory-kind", "value": "module" }),
+        serde_json::json!({ "name": "custom-os:module-source-kind", "value": source_kind }),
+        serde_json::json!({ "name": "custom-os:module-external", "value": module.external.to_string() }),
+        serde_json::json!({ "name": "custom-os:module-manifest-sha256", "value": module.manifest_hash }),
+    ]);
+    source_properties.sort_by(|left, right| {
+        left["name"]
+            .as_str()
+            .cmp(&right["name"].as_str())
+            .then_with(|| left["value"].as_str().cmp(&right["value"].as_str()))
+    });
+    let license = if module.license == "NOASSERTION" {
+        serde_json::json!({ "license": { "name": module.license } })
+    } else {
+        serde_json::json!({ "expression": module.license })
+    };
+    let mut component = serde_json::json!({
+        "type": "library",
+        "bom-ref": reference,
+        "name": module.name,
+        "version": module.version,
+        "hashes": [{ "alg": "SHA-256", "content": module.content_hash }],
+        "licenses": [license],
+        "properties": source_properties,
+    });
+    if !external_references.is_empty() {
+        component
+            .as_object_mut()
+            .expect("a JSON object was constructed")
+            .insert("externalReferences".into(), external_references.into());
+    }
+    Ok(component)
+}
+
+fn cargo_bom_ref(package: &CargoLockPackage) -> String {
+    let identity = format!(
+        "{}\0{}\0{}",
+        package.name,
+        package.version,
+        package.source.as_deref().unwrap_or("path")
+    );
+    format!("urn:custom-os:cargo:{}", hash_bytes(identity.as_bytes()))
+}
+
+fn source_fingerprint(source: Option<&str>) -> String {
+    hash_bytes(source.unwrap_or("path").as_bytes())
+}
+
+fn resolve_cargo_dependency(
+    dependency: &str,
+    packages: &CargoPackageLookup,
+) -> Result<String, String> {
+    let mut fields = dependency.split_whitespace();
+    let name = fields
+        .next()
+        .ok_or_else(|| "kernel Cargo.lock contains an empty dependency".to_owned())?;
+    let version = fields
+        .next()
+        .filter(|field| field.as_bytes().first().is_some_and(u8::is_ascii_digit));
+    let source = dependency
+        .split_once(" (")
+        .and_then(|(_, source)| source.strip_suffix(')'));
+    let candidates = packages
+        .get(name)
+        .ok_or_else(|| format!("kernel Cargo.lock dependency `{dependency}` is unresolved"))?;
+    let matches = candidates
+        .iter()
+        .filter(|(candidate_version, candidate_source, _)| {
+            version.is_none_or(|version| version == candidate_version)
+                && source.is_none_or(|source| candidate_source.as_deref() == Some(source))
+        })
+        .collect::<Vec<_>>();
+    if matches.len() != 1 {
+        return Err(format!(
+            "kernel Cargo.lock dependency `{dependency}` has {} matching package identities",
+            matches.len()
+        ));
+    }
+    Ok(matches[0].2.clone())
+}
+
+fn component_ref(value: &serde_json::Value) -> &str {
+    value
+        .get("bom-ref")
+        .or_else(|| value.get("ref"))
+        .and_then(serde_json::Value::as_str)
+        .expect("CycloneDX values are constructed with references")
+}
+
+fn validate_sha256(value: &str, label: &str) -> Result<(), String> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        Ok(())
+    } else {
+        Err(format!("{label} must be a lowercase SHA-256 digest"))
+    }
+}
+
+fn render_checksums<const N: usize>(artifacts: [(&Path, &str); N]) -> String {
+    let sorted = artifacts
+        .into_iter()
+        .map(|(path, hash)| {
+            (
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                hash,
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut output = String::new();
+    for (name, hash) in sorted {
+        writeln!(output, "{hash}  {name}").expect("writing to a String cannot fail");
+    }
+    output
+}
+
+fn capture_external_source_snapshot(project: &Project) -> Result<BTreeMap<String, String>, String> {
+    let policy = crate::module_resolution::source_policy(&project.config.modules.policy, false)?;
+    project
+        .resolved_sources
+        .iter()
+        .filter(|(_, source)| source.external)
+        .map(|(name, source)| {
+            let digest =
+                verified_source_digest(name, &source.source_root, &source.content_hash, &policy)?;
+            Ok((name.clone(), digest))
+        })
+        .collect()
+}
+
+fn verified_source_digest(
+    name: &str,
+    root: &Path,
+    expected: &str,
+    policy: &SourcePolicy,
+) -> Result<String, String> {
+    let digest = hash_tree(root, policy)?.sha256;
+    if digest != expected {
+        return Err(format!(
+            "external module `{name}` changed after source resolution; resolve and lock it again"
+        ));
+    }
+    Ok(digest)
+}
+
+fn verify_external_source_snapshot(
+    project: &Project,
+    expected: &BTreeMap<String, String>,
+    phase: &str,
+) -> Result<(), String> {
+    let actual = capture_external_source_snapshot(project)?;
+    if &actual == expected {
+        Ok(())
+    } else {
+        let changed = expected
+            .iter()
+            .find(|(name, hash)| actual.get(*name) != Some(*hash))
+            .map_or("unknown", |(name, _)| name.as_str());
+        Err(format!(
+            "external module `{changed}` changed {phase}; refusing an artifact with ambiguous source provenance"
+        ))
+    }
 }
 
 fn generated_manifest_changed(path: &Path, expected: &str) -> Result<bool, String> {
@@ -830,6 +1632,10 @@ fn hash_bytes(bytes: &[u8]) -> String {
 }
 
 fn git_commit(root: &Path) -> String {
+    git_state(root).display_revision()
+}
+
+fn git_state(root: &Path) -> GitState {
     let revision = Command::new("git")
         .args(["rev-parse", "--verify", "HEAD"])
         .current_dir(root)
@@ -839,29 +1645,54 @@ fn git_commit(root: &Path) -> String {
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|value| value.trim().to_owned());
     let Some(revision) = revision else {
-        return "unknown".into();
+        return GitState {
+            commit: "unknown".into(),
+            dirty: None,
+        };
     };
     match Command::new("git")
         .args(["status", "--porcelain=v1", "--untracked-files=all"])
         .current_dir(root)
         .output()
     {
-        Ok(output) if output.status.success() && output.stdout.is_empty() => revision,
-        Ok(output) if output.status.success() => format!("{revision}-dirty"),
-        _ => format!("{revision}-status-unknown"),
+        Ok(output) if output.status.success() => GitState {
+            commit: revision,
+            dirty: Some(!output.stdout.is_empty()),
+        },
+        _ => GitState {
+            commit: revision,
+            dirty: None,
+        },
     }
 }
 
-fn build_timestamp() -> Result<u64, String> {
-    if let Ok(value) = std::env::var("SOURCE_DATE_EPOCH") {
-        return value
-            .parse()
-            .map_err(|error| format!("invalid SOURCE_DATE_EPOCH `{value}`: {error}"));
+fn source_date_epoch() -> Result<Option<u64>, String> {
+    let Some(value) = std::env::var_os("SOURCE_DATE_EPOCH") else {
+        return Ok(None);
+    };
+    let value = value
+        .into_string()
+        .map_err(|_| "SOURCE_DATE_EPOCH must be valid UTF-8".to_owned())?;
+    value
+        .parse()
+        .map(Some)
+        .map_err(|error| format!("invalid SOURCE_DATE_EPOCH `{value}`: {error}"))
+}
+
+fn build_timestamp(source_epoch: Option<u64>) -> Result<u64, String> {
+    if let Some(value) = source_epoch {
+        return Ok(value);
     }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .map_err(|error| format!("system clock is before the Unix epoch: {error}"))
+}
+
+fn build_workflow_identity() -> Option<String> {
+    std::env::var("GITHUB_WORKFLOW_REF").ok().filter(|value| {
+        !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
+    })
 }
 
 fn toml_string(path: &Path) -> String {
@@ -966,31 +1797,196 @@ mod tests {
     fn artifact_manifest_round_trips() {
         let manifest = ArtifactManifest {
             schema: ARTIFACT_SCHEMA,
+            custom_os_version: "0.2.0".into(),
             os_name: "test-os".into(),
             os_version: "0.1.0".into(),
             git_commit: "abc".into(),
+            project_git_commit: "abc".into(),
+            project_dirty: Some(false),
+            framework_version: "0.2.0".into(),
+            framework_repository: "https://github.com/k4nul/custom-os".into(),
+            framework_git_commit: "def".into(),
+            framework_dirty: Some(false),
+            framework_content_hash: Some("framework".into()),
+            sdk_api_version: "1.0.0".into(),
+            module_manifest_schema: 2,
+            module_lock_schema: 1,
             rust_toolchain: TOOLCHAIN.into(),
+            host_platform: "x86_64-linux".into(),
             target: TARGET.into(),
+            boot_mode: BOOT_MODE.into(),
             profile: "minimal".into(),
             active_modules: vec!["serial".into()],
+            built_in_modules: vec!["serial".into()],
+            external_modules: Vec::new(),
             module_versions: vec![ModuleVersion {
                 name: "serial".into(),
                 version: "0.1.0".into(),
             }],
+            module_sources: vec![ArtifactModuleIdentity {
+                name: "serial".into(),
+                version: "0.1.0".into(),
+                license: "MIT".into(),
+                external: false,
+                source: ArtifactModuleSource::BuiltIn {
+                    framework_revision: "def".into(),
+                },
+                manifest_hash: "manifest".into(),
+                content_hash: "content".into(),
+            }],
+            capability_graph_hash: "capabilities".into(),
             config_hash: "config".into(),
+            module_lock_hash: Some("module-lock".into()),
+            resolved_module_lock_hash: Some("resolved-lock".into()),
             cargo_lock_hash: "lock".into(),
             kernel_hash: "kernel".into(),
             image_hash: "image".into(),
+            sbom_hash: "sbom".into(),
+            reproducible_build: true,
+            build_source_epoch: Some(1),
             build_time_unix: 1,
+            build_workflow_identity: Some(
+                "owner/repo/.github/workflows/release.yml@refs/tags/v0.2.0".into(),
+            ),
+            provenance_reference: None,
             cargo_lock_path: ".custom-os/artifacts/generated-kernel-Cargo.lock".into(),
+            module_lock_path: Some("custom-os.lock".into()),
             kernel_path: ".custom-os/artifacts/custom-os-kernel".into(),
             image_path: ".custom-os/artifacts/test.img".into(),
+            sbom_path: ".custom-os/artifacts/custom-os.cdx.json".into(),
         };
         let serialized = serde_json::to_string(&manifest).unwrap();
         let restored: ArtifactManifest = serde_json::from_str(&serialized).unwrap();
         assert_eq!(restored.image_hash, "image");
         assert_eq!(restored.cargo_lock_hash, "lock");
         assert_eq!(restored.active_modules, ["serial"]);
+        assert_eq!(restored.sdk_api_version, "1.0.0");
+        assert!(restored.reproducible_build);
+    }
+
+    #[test]
+    fn cyclonedx_sbom_is_deterministic_complete_and_path_independent() {
+        let temporary = tempfile::tempdir().unwrap();
+        crate::commands::new::execute(
+            temporary.path(),
+            &NewArgs {
+                name: "sbom-project".into(),
+                display_name: None,
+                vendor: "custom-os-test".into(),
+                destination: Some(temporary.path().to_path_buf()),
+            },
+        )
+        .unwrap();
+        let root = temporary.path().join("sbom-project");
+        let project = Project::load(&root).unwrap();
+        let mut modules = artifact_module_identities(&project).unwrap();
+        let external = modules
+            .iter_mut()
+            .find(|module| module.name == "hello")
+            .expect("the generated project contains its hello module");
+        external.external = true;
+        external.license = "Apache-2.0".into();
+        external.source = ArtifactModuleSource::Git {
+            repository: "https://example.com/external/hello".into(),
+            commit: "b".repeat(40),
+            subdirectory: Some("module".into()),
+        };
+        external.manifest_hash = "c".repeat(64);
+        external.content_hash = "d".repeat(64);
+
+        let cargo_lock = temporary.path().join("Cargo.lock");
+        fs::write(
+            &cargo_lock,
+            format!(
+                "version = 4\n\n[[package]]\nname = \"custom-os-generated-kernel\"\nversion = \"0.1.0\"\ndependencies = [\"dependency\"]\n\n[[package]]\nname = \"dependency\"\nversion = \"1.2.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{}\"\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+
+        let first = render_cyclonedx_sbom(&project, &cargo_lock, &modules).unwrap();
+        let second = render_cyclonedx_sbom(&project, &cargo_lock, &modules).unwrap();
+        assert_eq!(first, second);
+        assert!(!first.contains(&temporary.path().to_string_lossy().into_owned()));
+        assert!(!first.contains("\"timestamp\""));
+
+        let bom: serde_json::Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(bom["bomFormat"], "CycloneDX");
+        assert_eq!(bom["specVersion"], CYCLONEDX_SPEC_VERSION);
+        assert!(bom["components"].as_array().unwrap().len() > modules.len());
+        assert!(!bom["dependencies"].as_array().unwrap().is_empty());
+        let external = bom["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "hello")
+            .unwrap();
+        assert_eq!(external["licenses"][0]["expression"], "Apache-2.0");
+        assert_eq!(external["hashes"][0]["content"], "d".repeat(64));
+        assert!(
+            external["externalReferences"][0]["url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("#{}", "b".repeat(40)))
+        );
+        assert!(
+            external["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|property| {
+                    property["name"] == "custom-os:module-source-kind" && property["value"] == "git"
+                })
+        );
+        assert!(
+            bom["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|component| {
+                    component["name"] == "dependency"
+                        && component["properties"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|property| {
+                                property["name"] == "custom-os:inventory-kind"
+                                    && property["value"] == "cargo-package"
+                            })
+                })
+        );
+    }
+
+    #[test]
+    fn external_source_rehash_rejects_toctou_changes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+        let policy = SourcePolicy::default();
+        let expected = hash_tree(&source, &policy).unwrap().sha256;
+        assert_eq!(
+            verified_source_digest("sample", &source, &expected, &policy).unwrap(),
+            expected
+        );
+        fs::write(source.join("lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
+        let error = verified_source_digest("sample", &source, &expected, &policy).unwrap_err();
+        assert!(error.contains("external module `sample` changed"));
+    }
+
+    #[test]
+    fn artifact_path_sources_never_serialize_host_paths() {
+        let source = artifact_module_source(&LockedModuleSource::Path {
+            path: PathBuf::from("/home/local-user/tmp/private-module"),
+        });
+        let serialized = serde_json::to_string(&source).unwrap();
+        assert_eq!(serialized, r#"{"kind":"path"}"#);
+        assert!(!serialized.contains("local-user"));
+    }
+
+    #[test]
+    fn source_epoch_controls_the_manifest_timestamp() {
+        assert_eq!(build_timestamp(Some(1_700_000_000)).unwrap(), 1_700_000_000);
     }
 
     #[test]
