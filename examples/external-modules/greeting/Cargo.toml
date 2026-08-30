@@ -1,0 +1,15 @@
+[package]
+name = "custom-os-module-greeting"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+authors = ["custom-os contributors"]
+description = "An independent greeting module for custom-os."
+license = "MIT"
+repository = "https://github.com/k4nul/custom-os"
+publish = false
+
+[dependencies]
+custom-os-module-sdk = "=0.2.0"
+
+[workspace]

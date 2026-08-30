@@ -1,0 +1,15 @@
+[package]
+name = "custom-os-module-audit-stats"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A read-only external audit status module for custom-os."
+license = "MIT"
+repository = "https://github.com/k4nul/custom-os"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+custom-os-module-sdk = "=0.2.0"
