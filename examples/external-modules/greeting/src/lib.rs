@@ -24,12 +24,18 @@ fn greet(arguments: &[&str], output: &mut dyn CommandOutput) -> CommandResult {
         ));
     }
 
-    output.write_line("hello from external module");
-    if let Some(configuration) = module_configuration("greeting") {
-        output.write_line("Active validated configuration:");
-        output.write_line(configuration);
-    }
+    let salutation = module_configuration("greeting")
+        .and_then(configured_salutation)
+        .unwrap_or("hello from external module");
+    output.write_line(salutation);
     Ok(())
+}
+
+fn configured_salutation(configuration: &'static str) -> Option<&'static str> {
+    configuration.lines().find_map(|line| {
+        line.strip_prefix("salutation = \"")
+            .and_then(|value| value.strip_suffix('"'))
+    })
 }
 
 static COMMANDS: [ShellCommand; 1] = [ShellCommand {
@@ -54,8 +60,22 @@ pub const REGISTRATION: ModuleRegistration = ModuleRegistration {
         provides: &[],
         requires: &[Capability::ShellCommands],
         phase: InitPhase::UserInterfaceReady,
-        configuration_schema: "salutation: string (default: Hello)",
+        configuration_schema: "salutation: string (default: hello from external module)",
     },
     init,
     commands,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::configured_salutation;
+
+    #[test]
+    fn reads_the_host_validated_salutation() {
+        assert_eq!(
+            configured_salutation("salutation = \"hello from configuration\"\n"),
+            Some("hello from configuration")
+        );
+        assert_eq!(configured_salutation("other = \"value\"\n"), None);
+    }
+}

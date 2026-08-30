@@ -1,0 +1,6 @@
+schema = 1
+version = "0.2.0"
+source = "path"
+path = "../.."
+git = "https://github.com/k4nul/custom-os"
+revision = "workspace"

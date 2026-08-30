@@ -1,0 +1,64 @@
+schema = 2
+
+[os]
+name = "AgenticExternalAuditOS"
+version = "0.2.0"
+vendor = "custom-os-examples"
+description = "Agentic profile with the external read-only audit-stats module."
+
+[target]
+architecture = "x86_64"
+boot = "uefi"
+
+[profile]
+name = "agentic"
+
+[modules]
+enabled = ["serial", "logger", "memory", "console", "audit-stats"]
+
+[modules.sources]
+audit-stats = "../external-modules/audit-stats"
+
+[modules.config]
+
+[kernel]
+features = []
+
+[shell]
+banner = "agentic-external-audit-os"
+prompt = "external-audit> "
+default_command = "help"
+
+[logging]
+level = "info"
+serial = true
+console = true
+
+[memory]
+heap_initial_kib = 2048
+heap_max_kib = 16384
+stack_kib = 64
+
+[tests]
+run_boot = true
+boot_timeout_seconds = 120
+expected_serial = [
+  "CUSTOM-OS BOOT OK",
+  "PROFILE: agentic",
+  "CUSTOM-OS SHELL READY",
+  "AGENTIC RUNTIME READY",
+  "EXTERNAL MODULE READY: audit-stats",
+  "audit-stats: audit module initialized",
+]
+require_shell_ready = true
+smoke_commands = ["audit-stats"]
+exit_after_smoke = false
+
+[qemu]
+binary = "qemu-system-x86_64"
+machine = "q35"
+accelerator = "auto"
+memory_mib = 128
+cpus = 1
+headless = true
+extra_args = []
