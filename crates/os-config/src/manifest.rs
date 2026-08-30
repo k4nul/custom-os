@@ -2,15 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use semver::Version;
+use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
 use crate::error::read_to_string;
-use crate::graph::{resolve_modules, validate_catalog_graph};
+use crate::graph::{resolve_modules, resolve_modules_with_features, validate_catalog_graph};
 use crate::names::{validate_command_name, validate_slug};
 use crate::{
-    Error, OsConfig, ResolvedGraph, Result, SCHEMA_VERSION, validate_capability_name,
-    validate_module_name, validate_safe_relative_path,
+    Error, FRAMEWORK_API_VERSION, MODULE_MANIFEST_SCHEMA_VERSION, MODULE_SDK_API_VERSION,
+    MODULE_SDK_ARCHITECTURES, MODULE_SDK_BOOT_MODES, MODULE_SDK_RUST_TOOLCHAIN, OsConfig,
+    ResolvedGraph, Result, SCHEMA_VERSION, validate_capability_name, validate_module_name,
+    validate_safe_relative_path,
 };
 
 const MAX_MANIFESTS: usize = 1_024;
@@ -18,17 +20,26 @@ const MAX_GRAPH_ITEMS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModuleManifest {
+    #[serde(skip)]
+    pub manifest_path: PathBuf,
     pub schema_version: u32,
     pub name: String,
     pub version: String,
     pub description: String,
+    pub package: ModulePackageMetadata,
+    pub compatibility: ModuleCompatibility,
     pub kind: ModuleKind,
     pub dependencies: Vec<String>,
     pub optional_dependencies: Vec<String>,
+    pub dependency_requirements: BTreeMap<String, String>,
+    pub optional_dependency_requirements: BTreeMap<String, String>,
     pub provides: Vec<String>,
+    pub exclusive_provides: Vec<String>,
     pub requires: Vec<String>,
     pub init_phase: InitPhase,
     pub shell_commands: Vec<String>,
+    pub feature_dependencies: BTreeMap<String, Vec<String>>,
+    pub conflicts: Vec<String>,
     pub config_schema: BTreeMap<String, ConfigFieldSchema>,
     pub crate_path: PathBuf,
     pub implementation: ModuleImplementation,
@@ -56,11 +67,53 @@ impl ModuleManifest {
     }
 
     fn parse(source: &str, path: &Path) -> Result<Self> {
-        let raw: RawModuleManifest = toml::from_str(source).map_err(|source| Error::Toml {
+        let value: toml::Value = toml::from_str(source).map_err(|source| Error::Toml {
             path: path.to_path_buf(),
             source,
         })?;
-        let manifest = raw.normalize();
+        let table = value.as_table().ok_or_else(|| Error::InvalidManifest {
+            path: path.to_path_buf(),
+            module: "<unknown>".into(),
+            message: "manifest root must be a TOML table".into(),
+        })?;
+        let module_name = table
+            .get("module")
+            .and_then(toml::Value::as_table)
+            .and_then(|module| module.get("name"))
+            .and_then(toml::Value::as_str)
+            .or_else(|| table.get("name").and_then(toml::Value::as_str))
+            .unwrap_or("<unknown>")
+            .to_owned();
+        let schema_version = manifest_schema(table, &module_name, path)?;
+        let mut manifest = match schema_version {
+            SCHEMA_VERSION => {
+                if table.contains_key("module") {
+                    parse_toml::<LegacyNestedManifest>(source, path)?.normalize()
+                } else {
+                    parse_toml::<LegacyFlatManifest>(source, path)?.normalize()
+                }
+            }
+            MODULE_MANIFEST_SCHEMA_VERSION => {
+                if !table.contains_key("schema_version") || table.contains_key("schema") {
+                    return Err(Error::InvalidManifest {
+                        path: path.to_path_buf(),
+                        module: module_name,
+                        message: "schema 2 requires `schema_version = 2`".into(),
+                    });
+                }
+                parse_toml::<Schema2Manifest>(source, path)?.normalize()
+            }
+            unsupported => {
+                return Err(Error::InvalidManifest {
+                    path: path.to_path_buf(),
+                    module: module_name,
+                    message: format!(
+                        "unsupported schema version {unsupported}; expected {SCHEMA_VERSION} or {MODULE_MANIFEST_SCHEMA_VERSION}"
+                    ),
+                });
+            }
+        };
+        manifest.manifest_path = path.to_path_buf();
         manifest.validate()?;
         Ok(manifest)
     }
@@ -70,10 +123,16 @@ impl ModuleManifest {
     /// # Errors
     ///
     /// Returns an error describing the first invalid manifest invariant.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "manifest validation keeps cross-field invariants in one ordered pass"
+    )]
     pub fn validate(&self) -> Result<()> {
-        if self.schema_version != SCHEMA_VERSION {
+        if self.schema_version != SCHEMA_VERSION
+            && self.schema_version != MODULE_MANIFEST_SCHEMA_VERSION
+        {
             return self.invalid(format!(
-                "unsupported schema_version {}; expected {SCHEMA_VERSION}",
+                "unsupported schema_version {}; expected {SCHEMA_VERSION} or {MODULE_MANIFEST_SCHEMA_VERSION}",
                 self.schema_version
             ));
         }
@@ -83,7 +142,12 @@ impl ModuleManifest {
         })?;
         validate_manifest_text(&self.description, 1, 1_024, "description")
             .map_err(|message| self.invalid_error(message))?;
-        validate_safe_relative_path(&self.crate_path, "module crate")?;
+        validate_safe_relative_path(&self.crate_path, "module crate").map_err(|error| {
+            self.invalid_error(format!(
+                "build.crate_path `{}` is invalid; expected a relative path contained by the module root, for example `.` or `src/module`: {error}",
+                self.crate_path.display()
+            ))
+        })?;
 
         validate_list_size(self, "dependencies", self.dependencies.len())?;
         validate_list_size(
@@ -92,13 +156,21 @@ impl ModuleManifest {
             self.optional_dependencies.len(),
         )?;
         validate_list_size(self, "provides", self.provides.len())?;
+        validate_list_size(self, "exclusive_provides", self.exclusive_provides.len())?;
         validate_list_size(self, "requires", self.requires.len())?;
         validate_list_size(self, "shell_commands", self.shell_commands.len())?;
+        validate_list_size(self, "conflicts", self.conflicts.len())?;
         validate_unique(self, "dependency", &self.dependencies)?;
         validate_unique(self, "optional dependency", &self.optional_dependencies)?;
         validate_unique(self, "provided capability", &self.provides)?;
+        validate_unique(
+            self,
+            "exclusively provided capability",
+            &self.exclusive_provides,
+        )?;
         validate_unique(self, "required capability", &self.requires)?;
         validate_unique(self, "shell command", &self.shell_commands)?;
+        validate_unique(self, "conflict", &self.conflicts)?;
 
         for dependency in self.dependencies.iter().chain(&self.optional_dependencies) {
             validate_slug(dependency, "dependency")
@@ -120,8 +192,28 @@ impl ModuleManifest {
             validate_capability_name(capability)
                 .map_err(|error| self.invalid_error(error.to_string()))?;
         }
+        for capability in &self.exclusive_provides {
+            validate_capability_name(capability)
+                .map_err(|error| self.invalid_error(error.to_string()))?;
+            if !self.provides.contains(capability) {
+                return self.invalid(format!(
+                    "exclusive capability `{capability}` must also appear in provides"
+                ));
+            }
+        }
         for command in &self.shell_commands {
             validate_command_name(command).map_err(|message| self.invalid_error(message))?;
+        }
+        for related in &self.conflicts {
+            validate_module_name(related).map_err(|error| self.invalid_error(error.to_string()))?;
+            if related == &self.name {
+                return self.invalid("a module cannot conflict with itself");
+            }
+            if self.dependencies.contains(related) || self.optional_dependencies.contains(related) {
+                return self.invalid(format!(
+                    "module `{related}` cannot be both a dependency and a conflict"
+                ));
+            }
         }
         if self.config_schema.len() > MAX_GRAPH_ITEMS {
             return self.invalid(format!(
@@ -141,7 +233,62 @@ impl ModuleManifest {
         self.implementation
             .validate()
             .map_err(|message| self.invalid_error(message))?;
+        if self.schema_version == MODULE_MANIFEST_SCHEMA_VERSION {
+            self.validate_schema_2()?;
+        }
         Ok(())
+    }
+
+    fn validate_schema_2(&self) -> Result<()> {
+        self.package
+            .validate()
+            .map_err(|message| self.invalid_error(message))?;
+        self.compatibility
+            .validate()
+            .map_err(|message| self.invalid_error(message))?;
+        validate_requirement_map(
+            self,
+            "dependencies",
+            &self.dependencies,
+            &self.dependency_requirements,
+        )?;
+        validate_requirement_map(
+            self,
+            "optional_dependencies",
+            &self.optional_dependencies,
+            &self.optional_dependency_requirements,
+        )?;
+        if self.feature_dependencies.len() > MAX_GRAPH_ITEMS {
+            return self.invalid(format!(
+                "features cannot contain more than {MAX_GRAPH_ITEMS} entries"
+            ));
+        }
+        let mut activated = BTreeSet::new();
+        for (feature, dependencies) in &self.feature_dependencies {
+            validate_feature_name(feature)
+                .map_err(|message| self.invalid_error(format!("feature `{feature}`: {message}")))?;
+            validate_unique(self, "feature dependency", dependencies)?;
+            for dependency in dependencies {
+                if !self.optional_dependencies.contains(dependency) {
+                    return self.invalid(format!(
+                        "feature `{feature}` activates `{dependency}`, which is not an optional dependency"
+                    ));
+                }
+                activated.insert(dependency.as_str());
+            }
+        }
+        if let Some(dependency) = self
+            .optional_dependencies
+            .iter()
+            .find(|dependency| !activated.contains(dependency.as_str()))
+        {
+            return self.invalid(format!(
+                "optional dependency `{dependency}` is not activated by any feature"
+            ));
+        }
+        self.implementation
+            .validate_schema_2()
+            .map_err(|message| self.invalid_error(message))
     }
 
     fn invalid<T>(&self, message: impl Into<String>) -> Result<T> {
@@ -150,6 +297,7 @@ impl ModuleManifest {
 
     fn invalid_error(&self, message: impl Into<String>) -> Error {
         Error::InvalidManifest {
+            path: self.manifest_path.clone(),
             module: self.name.clone(),
             message: message.into(),
         }
@@ -202,16 +350,100 @@ impl std::fmt::Display for InitPhase {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct ModulePackageMetadata {
+    pub display_name: String,
+    pub authors: Vec<String>,
+    pub publisher: String,
+    pub license: String,
+    pub repository: String,
+    pub documentation: String,
+    pub keywords: Vec<String>,
+}
+
+impl ModulePackageMetadata {
+    fn validate(&self) -> std::result::Result<(), String> {
+        validate_manifest_text(&self.display_name, 1, 128, "package.display_name")?;
+        validate_manifest_text(&self.publisher, 1, 128, "package.publisher")?;
+        validate_license(&self.license)?;
+        validate_https_url(&self.repository, "package.repository")?;
+        validate_https_url(&self.documentation, "package.documentation")?;
+        if self.authors.is_empty() || self.authors.len() > 32 {
+            return Err("package.authors must contain between 1 and 32 entries".into());
+        }
+        let mut authors = BTreeSet::new();
+        for author in &self.authors {
+            validate_manifest_text(author, 1, 128, "package author")?;
+            if !authors.insert(author) {
+                return Err(format!("duplicate package author `{author}`"));
+            }
+        }
+        if self.keywords.is_empty() || self.keywords.len() > 32 {
+            return Err("package.keywords must contain between 1 and 32 entries".into());
+        }
+        let mut keywords = BTreeSet::new();
+        for keyword in &self.keywords {
+            validate_slug(keyword, "package keyword")?;
+            if !keywords.insert(keyword) {
+                return Err(format!("duplicate package keyword `{keyword}`"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct ModuleCompatibility {
+    pub framework: String,
+    pub sdk: String,
+    pub architectures: Vec<String>,
+    pub boot_modes: Vec<String>,
+    pub rust_toolchain: String,
+}
+
+impl ModuleCompatibility {
+    fn validate(&self) -> std::result::Result<(), String> {
+        validate_compatible_requirement(
+            &self.framework,
+            FRAMEWORK_API_VERSION,
+            "compatibility.framework",
+        )?;
+        validate_compatible_requirement(&self.sdk, MODULE_SDK_API_VERSION, "compatibility.sdk")?;
+        validate_supported_values(
+            &self.architectures,
+            MODULE_SDK_ARCHITECTURES,
+            "compatibility.architectures",
+        )?;
+        validate_supported_values(
+            &self.boot_modes,
+            MODULE_SDK_BOOT_MODES,
+            "compatibility.boot_modes",
+        )?;
+        if self.rust_toolchain != MODULE_SDK_RUST_TOOLCHAIN {
+            return Err(format!(
+                "compatibility.rust_toolchain must be exactly `{MODULE_SDK_RUST_TOOLCHAIN}`"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the external build contract intentionally records independent policy flags"
+)]
 pub struct ModuleImplementation {
-    #[serde(rename = "crate")]
     pub crate_name: String,
     pub package: String,
     pub registration: String,
     pub no_std: bool,
-    #[serde(default)]
     pub unsafe_allowed: bool,
+    pub default_features: bool,
+    pub features: Vec<String>,
+    pub target_features: Vec<String>,
+    pub build_rs: bool,
+    pub generated_code: bool,
 }
 
 impl ModuleImplementation {
@@ -222,6 +454,17 @@ impl ModuleImplementation {
         if !self.no_std {
             return Err("implementation.no_std must be true for kernel modules".into());
         }
+        Ok(())
+    }
+
+    fn validate_schema_2(&self) -> std::result::Result<(), String> {
+        if !self.registration.contains("::") {
+            return Err(
+                "build.registration must include its Rust crate prefix for schema 2".into(),
+            );
+        }
+        validate_named_feature_list(&self.features, "build.features")?;
+        validate_named_feature_list(&self.target_features, "build.target_features")?;
         Ok(())
     }
 }
@@ -455,24 +698,35 @@ impl ModuleCatalog {
     pub fn validate(&self) -> Result<()> {
         for loaded in self.modules.values() {
             loaded.manifest.validate()?;
-            for dependency in loaded
-                .manifest
-                .dependencies
-                .iter()
-                .chain(&loaded.manifest.optional_dependencies)
-            {
-                if !self.modules.contains_key(dependency) {
+            for dependency in &loaded.manifest.dependencies {
+                let Some(dependency_module) = self.modules.get(dependency) else {
                     return Err(Error::UnknownDependency {
                         module: loaded.manifest.name.clone(),
                         dependency: dependency.clone(),
                     });
-                }
-            }
-            for capability in &loaded.manifest.requires {
-                if self.providers(capability).next().is_none() {
-                    return Err(Error::MissingCapabilityProvider {
+                };
+                let requirement = loaded
+                    .manifest
+                    .dependency_requirements
+                    .get(dependency)
+                    .map_or("*", String::as_str);
+                let requirement = VersionReq::parse(requirement).map_err(|error| {
+                    loaded.manifest.invalid_error(format!(
+                        "dependency `{dependency}` has invalid version requirement: {error}"
+                    ))
+                })?;
+                let actual =
+                    Version::parse(&dependency_module.manifest.version).map_err(|error| {
+                        dependency_module
+                            .manifest
+                            .invalid_error(format!("version must be valid SemVer: {error}"))
+                    })?;
+                if !requirement.matches(&actual) {
+                    return Err(Error::IncompatibleDependencyVersion {
                         module: loaded.manifest.name.clone(),
-                        capability: capability.clone(),
+                        dependency: dependency.clone(),
+                        requirement: requirement.to_string(),
+                        actual: actual.to_string(),
                     });
                 }
             }
@@ -527,7 +781,8 @@ impl ModuleCatalog {
     /// Returns an error when configuration, resolution, or module settings are invalid.
     pub fn resolve_config(&self, config: &OsConfig) -> Result<ResolvedGraph> {
         config.validate()?;
-        let graph = self.resolve(&config.modules.enabled)?;
+        let graph =
+            resolve_modules_with_features(self, &config.modules.enabled, &config.modules.features)?;
         graph.validate_module_config(&config.modules.config)?;
         Ok(graph)
     }
@@ -547,74 +802,50 @@ impl ModuleCatalog {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawModuleManifest {
-    Nested(NestedManifest),
-    Flat(FlatManifest),
+#[serde(deny_unknown_fields)]
+struct LegacyNestedManifest {
+    #[serde(alias = "schema")]
+    schema_version: u32,
+    module: LegacyNestedModuleMetadata,
+    implementation: LegacyModuleImplementation,
+    #[serde(default)]
+    config_schema: BTreeMap<String, ConfigFieldSchema>,
 }
 
-impl RawModuleManifest {
+impl LegacyNestedManifest {
     fn normalize(self) -> ModuleManifest {
-        match self {
-            Self::Nested(raw) => ModuleManifest {
-                schema_version: raw.schema_version,
-                name: raw.module.name,
-                version: raw.module.version,
-                description: raw.module.description,
-                kind: raw.module.kind,
-                dependencies: raw.module.dependencies,
-                optional_dependencies: raw.module.optional_dependencies,
-                provides: raw.module.provides,
-                requires: raw.module.requires,
-                init_phase: raw.module.phase,
-                shell_commands: raw.module.shell_commands,
-                config_schema: raw.config_schema,
-                crate_path: raw.module.crate_path,
-                implementation: raw.implementation,
-            },
-            Self::Flat(raw) => {
-                let crate_name = raw.name.replace('-', "_");
-                ModuleManifest {
-                    schema_version: raw.schema,
-                    name: raw.name.clone(),
-                    version: raw.version,
-                    description: raw.description,
-                    kind: raw.kind,
-                    dependencies: raw.dependencies,
-                    optional_dependencies: raw.optional_dependencies,
-                    provides: raw.provides,
-                    requires: raw.requires,
-                    init_phase: raw.init_phase,
-                    shell_commands: raw.shell_commands,
-                    config_schema: raw.config_schema,
-                    crate_path: raw.implementation,
-                    implementation: ModuleImplementation {
-                        crate_name: crate_name.clone(),
-                        package: raw.name,
-                        registration: format!("{crate_name}::register"),
-                        no_std: true,
-                        unsafe_allowed: false,
-                    },
-                }
-            }
+        let dependencies = self.module.dependencies;
+        let optional_dependencies = self.module.optional_dependencies;
+        ModuleManifest {
+            manifest_path: PathBuf::from("<unvalidated>"),
+            schema_version: self.schema_version,
+            package: legacy_package(&self.module.name),
+            compatibility: legacy_compatibility(),
+            dependency_requirements: wildcard_requirements(&dependencies),
+            optional_dependency_requirements: wildcard_requirements(&optional_dependencies),
+            name: self.module.name,
+            version: self.module.version,
+            description: self.module.description,
+            kind: self.module.kind,
+            dependencies,
+            optional_dependencies,
+            provides: self.module.provides,
+            exclusive_provides: Vec::new(),
+            requires: self.module.requires,
+            init_phase: self.module.phase,
+            shell_commands: self.module.shell_commands,
+            feature_dependencies: BTreeMap::new(),
+            conflicts: Vec::new(),
+            config_schema: self.config_schema,
+            crate_path: self.module.crate_path,
+            implementation: self.implementation.normalize(),
         }
     }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NestedManifest {
-    #[serde(alias = "schema")]
-    schema_version: u32,
-    module: NestedModuleMetadata,
-    implementation: ModuleImplementation,
-    #[serde(default)]
-    config_schema: BTreeMap<String, ConfigFieldSchema>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NestedModuleMetadata {
+struct LegacyNestedModuleMetadata {
     name: String,
     version: String,
     description: String,
@@ -635,7 +866,36 @@ struct NestedModuleMetadata {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FlatManifest {
+struct LegacyModuleImplementation {
+    #[serde(rename = "crate")]
+    crate_name: String,
+    package: String,
+    registration: String,
+    no_std: bool,
+    #[serde(default)]
+    unsafe_allowed: bool,
+}
+
+impl LegacyModuleImplementation {
+    fn normalize(self) -> ModuleImplementation {
+        ModuleImplementation {
+            crate_name: self.crate_name,
+            package: self.package,
+            registration: self.registration,
+            no_std: self.no_std,
+            unsafe_allowed: self.unsafe_allowed,
+            default_features: true,
+            features: Vec::new(),
+            target_features: Vec::new(),
+            build_rs: true,
+            generated_code: true,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyFlatManifest {
     schema: u32,
     name: String,
     version: String,
@@ -655,6 +915,598 @@ struct FlatManifest {
     #[serde(default)]
     config_schema: BTreeMap<String, ConfigFieldSchema>,
     implementation: PathBuf,
+}
+
+impl LegacyFlatManifest {
+    fn normalize(self) -> ModuleManifest {
+        let crate_name = self.name.replace('-', "_");
+        let dependencies = self.dependencies;
+        let optional_dependencies = self.optional_dependencies;
+        ModuleManifest {
+            manifest_path: PathBuf::from("<unvalidated>"),
+            schema_version: self.schema,
+            package: legacy_package(&self.name),
+            compatibility: legacy_compatibility(),
+            dependency_requirements: wildcard_requirements(&dependencies),
+            optional_dependency_requirements: wildcard_requirements(&optional_dependencies),
+            name: self.name.clone(),
+            version: self.version,
+            description: self.description,
+            kind: self.kind,
+            dependencies,
+            optional_dependencies,
+            provides: self.provides,
+            exclusive_provides: Vec::new(),
+            requires: self.requires,
+            init_phase: self.init_phase,
+            shell_commands: self.shell_commands,
+            feature_dependencies: BTreeMap::new(),
+            conflicts: Vec::new(),
+            config_schema: self.config_schema,
+            crate_path: self.implementation,
+            implementation: ModuleImplementation {
+                crate_name: crate_name.clone(),
+                package: self.name,
+                registration: format!("{crate_name}::register"),
+                no_std: true,
+                unsafe_allowed: false,
+                default_features: true,
+                features: Vec::new(),
+                target_features: Vec::new(),
+                build_rs: true,
+                generated_code: true,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schema2Manifest {
+    schema_version: u32,
+    package: Schema2PackageMetadata,
+    compatibility: Schema2Compatibility,
+    module: Schema2ModuleContract,
+    build: Schema2BuildContract,
+    config_schema: BTreeMap<String, ConfigFieldSchema>,
+}
+
+impl Schema2Manifest {
+    fn normalize(self) -> ModuleManifest {
+        let dependencies = self.module.dependencies.keys().cloned().collect();
+        let optional_dependencies = self.module.optional_dependencies.keys().cloned().collect();
+        let crate_name = self.build.registration.split_once("::").map_or_else(
+            || self.build.package.replace('-', "_"),
+            |(name, _)| name.into(),
+        );
+        ModuleManifest {
+            manifest_path: PathBuf::from("<unvalidated>"),
+            schema_version: self.schema_version,
+            name: self.module.name,
+            version: self.module.version,
+            description: self.module.description,
+            package: self.package.normalize(),
+            compatibility: self.compatibility.normalize(),
+            kind: self.module.kind,
+            dependencies,
+            optional_dependencies,
+            dependency_requirements: self.module.dependencies,
+            optional_dependency_requirements: self.module.optional_dependencies,
+            provides: self.module.provides,
+            exclusive_provides: self.module.exclusive_provides,
+            requires: self.module.requires,
+            init_phase: self.module.phase,
+            shell_commands: self.module.commands,
+            feature_dependencies: self.module.features,
+            conflicts: self.module.conflicts,
+            config_schema: self.config_schema,
+            crate_path: self.build.crate_path,
+            implementation: ModuleImplementation {
+                crate_name,
+                package: self.build.package,
+                registration: self.build.registration,
+                no_std: self.build.no_std,
+                unsafe_allowed: self.build.unsafe_allowed,
+                default_features: self.build.default_features,
+                features: self.build.features,
+                target_features: self.build.target_features,
+                build_rs: self.build.build_rs,
+                generated_code: self.build.generated_code,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schema2PackageMetadata {
+    display_name: String,
+    authors: Vec<String>,
+    publisher: String,
+    license: String,
+    repository: String,
+    documentation: String,
+    keywords: Vec<String>,
+}
+
+impl Schema2PackageMetadata {
+    fn normalize(self) -> ModulePackageMetadata {
+        ModulePackageMetadata {
+            display_name: self.display_name,
+            authors: self.authors,
+            publisher: self.publisher,
+            license: self.license,
+            repository: self.repository,
+            documentation: self.documentation,
+            keywords: self.keywords,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schema2Compatibility {
+    framework: String,
+    sdk: String,
+    architectures: Vec<String>,
+    boot_modes: Vec<String>,
+    rust_toolchain: String,
+}
+
+impl Schema2Compatibility {
+    fn normalize(self) -> ModuleCompatibility {
+        ModuleCompatibility {
+            framework: self.framework,
+            sdk: self.sdk,
+            architectures: self.architectures,
+            boot_modes: self.boot_modes,
+            rust_toolchain: self.rust_toolchain,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schema2ModuleContract {
+    name: String,
+    version: String,
+    description: String,
+    kind: ModuleKind,
+    phase: InitPhase,
+    dependencies: BTreeMap<String, String>,
+    optional_dependencies: BTreeMap<String, String>,
+    provides: Vec<String>,
+    exclusive_provides: Vec<String>,
+    requires: Vec<String>,
+    commands: Vec<String>,
+    features: BTreeMap<String, Vec<String>>,
+    conflicts: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the schema-2 build contract requires each policy flag explicitly"
+)]
+struct Schema2BuildContract {
+    crate_path: PathBuf,
+    package: String,
+    registration: String,
+    no_std: bool,
+    unsafe_allowed: bool,
+    default_features: bool,
+    features: Vec<String>,
+    target_features: Vec<String>,
+    build_rs: bool,
+    generated_code: bool,
+}
+
+fn parse_toml<T>(source: &str, path: &Path) -> Result<T>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    toml::from_str(source).map_err(|source| Error::Toml {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn manifest_schema(table: &toml::Table, module: &str, path: &Path) -> Result<u32> {
+    let schema_version = table.get("schema_version");
+    let schema = table.get("schema");
+    if schema_version.is_some() && schema.is_some() {
+        return Err(Error::InvalidManifest {
+            path: path.to_path_buf(),
+            module: module.into(),
+            message: "manifest cannot declare both `schema_version` and `schema`".into(),
+        });
+    }
+    let value = schema_version
+        .or(schema)
+        .ok_or_else(|| Error::InvalidManifest {
+            path: path.to_path_buf(),
+            module: module.into(),
+            message: "manifest must declare `schema_version` or legacy `schema`".into(),
+        })?;
+    let integer = value.as_integer().ok_or_else(|| Error::InvalidManifest {
+        path: path.to_path_buf(),
+        module: module.into(),
+        message: "manifest schema version must be an integer".into(),
+    })?;
+    u32::try_from(integer).map_err(|_| Error::InvalidManifest {
+        path: path.to_path_buf(),
+        module: module.into(),
+        message: "manifest schema version must fit in an unsigned 32-bit integer".into(),
+    })
+}
+
+fn legacy_package(name: &str) -> ModulePackageMetadata {
+    ModulePackageMetadata {
+        display_name: name.into(),
+        ..ModulePackageMetadata::default()
+    }
+}
+
+fn legacy_compatibility() -> ModuleCompatibility {
+    ModuleCompatibility {
+        framework: "*".into(),
+        sdk: "*".into(),
+        architectures: MODULE_SDK_ARCHITECTURES
+            .iter()
+            .map(|value| (*value).into())
+            .collect(),
+        boot_modes: MODULE_SDK_BOOT_MODES
+            .iter()
+            .map(|value| (*value).into())
+            .collect(),
+        rust_toolchain: MODULE_SDK_RUST_TOOLCHAIN.into(),
+    }
+}
+
+fn wildcard_requirements(names: &[String]) -> BTreeMap<String, String> {
+    names
+        .iter()
+        .map(|name| (name.clone(), "*".into()))
+        .collect()
+}
+
+fn validate_requirement_map(
+    manifest: &ModuleManifest,
+    field: &str,
+    names: &[String],
+    requirements: &BTreeMap<String, String>,
+) -> Result<()> {
+    if names.len() != requirements.len()
+        || names.iter().any(|name| !requirements.contains_key(name))
+    {
+        return manifest.invalid(format!(
+            "{field} names and version requirements must describe the same modules"
+        ));
+    }
+    for (name, requirement) in requirements {
+        validate_module_name(name).map_err(|error| manifest.invalid_error(error.to_string()))?;
+        validate_version_requirement(requirement, field)
+            .map_err(|message| manifest.invalid_error(format!("module `{name}`: {message}")))?;
+    }
+    Ok(())
+}
+
+fn validate_version_requirement(
+    requirement: &str,
+    field: &str,
+) -> std::result::Result<VersionReq, String> {
+    let parsed = VersionReq::parse(requirement)
+        .map_err(|error| format!("{field} must contain valid SemVer requirements: {error}"))?;
+    if requirement_uses_wildcard(requirement) {
+        return Err(format!("{field} cannot use wildcard requirements"));
+    }
+    Ok(parsed)
+}
+
+fn requirement_uses_wildcard(requirement: &str) -> bool {
+    requirement.split(',').any(|comparator| {
+        let version = comparator.trim_start_matches(|character: char| {
+            character.is_ascii_whitespace() || matches!(character, '=' | '^' | '~' | '>' | '<')
+        });
+        let core = version.split(['-', '+']).next().unwrap_or_default();
+        core.split('.')
+            .map(str::trim)
+            .any(|component| component == "*" || component == "x" || component == "X")
+    })
+}
+
+fn validate_compatible_requirement(
+    requirement: &str,
+    actual: &str,
+    field: &str,
+) -> std::result::Result<(), String> {
+    let requirement = validate_version_requirement(requirement, field)?;
+    let actual = Version::parse(actual).map_err(|error| {
+        format!("internal version `{actual}` used for {field} is invalid: {error}")
+    })?;
+    if !requirement.matches(&actual) {
+        return Err(format!(
+            "{field} requirement `{requirement}` is incompatible with `{actual}`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_supported_values(
+    values: &[String],
+    supported: &[&str],
+    field: &str,
+) -> std::result::Result<(), String> {
+    if values.is_empty() {
+        return Err(format!("{field} cannot be empty"));
+    }
+    let mut seen = BTreeSet::new();
+    for value in values {
+        if !supported.contains(&value.as_str()) {
+            return Err(format!(
+                "{field} contains unsupported value `{value}`; supported values: {}",
+                supported.join(", ")
+            ));
+        }
+        if !seen.insert(value) {
+            return Err(format!("{field} contains duplicate value `{value}`"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_license(value: &str) -> std::result::Result<(), String> {
+    validate_manifest_text(value, 1, 128, "package.license")?;
+    let tokens = tokenize_spdx(value)?;
+    let mut parser = SpdxParser {
+        tokens,
+        position: 0,
+    };
+    parser.parse_expression()?;
+    if parser.position != parser.tokens.len() {
+        return Err(format!(
+            "package.license contains unexpected token `{}`; example: `MIT OR Apache-2.0`",
+            parser.tokens[parser.position].display()
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum SpdxToken {
+    Identifier,
+    And,
+    Or,
+    With,
+    LeftParenthesis,
+    RightParenthesis,
+}
+
+impl SpdxToken {
+    fn display(self) -> &'static str {
+        match self {
+            Self::Identifier => "license identifier",
+            Self::And => "AND",
+            Self::Or => "OR",
+            Self::With => "WITH",
+            Self::LeftParenthesis => "(",
+            Self::RightParenthesis => ")",
+        }
+    }
+}
+
+fn tokenize_spdx(value: &str) -> std::result::Result<Vec<SpdxToken>, String> {
+    let mut tokens = Vec::new();
+    let mut position = 0;
+    while position < value.len() {
+        let remaining = &value[position..];
+        let first = remaining
+            .chars()
+            .next()
+            .expect("position is within the SPDX expression");
+        if first.is_ascii_whitespace() {
+            position += first.len_utf8();
+            continue;
+        }
+        if first == '(' || first == ')' {
+            tokens.push(if first == '(' {
+                SpdxToken::LeftParenthesis
+            } else {
+                SpdxToken::RightParenthesis
+            });
+            position += 1;
+            continue;
+        }
+        let length = remaining
+            .find(|character: char| {
+                character.is_ascii_whitespace() || matches!(character, '(' | ')')
+            })
+            .unwrap_or(remaining.len());
+        let word = &remaining[..length];
+        let token = match word {
+            "AND" => SpdxToken::And,
+            "OR" => SpdxToken::Or,
+            "WITH" => SpdxToken::With,
+            _ => {
+                if !is_spdx_identifier(word) {
+                    return Err(format!(
+                        "package.license contains invalid SPDX identifier `{word}`; example: `MIT OR Apache-2.0`"
+                    ));
+                }
+                SpdxToken::Identifier
+            }
+        };
+        tokens.push(token);
+        position += length;
+    }
+    if tokens.is_empty() {
+        return Err("package.license cannot be empty; example: `MIT`".into());
+    }
+    Ok(tokens)
+}
+
+fn is_spdx_identifier(value: &str) -> bool {
+    value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'+'))
+}
+
+struct SpdxParser {
+    tokens: Vec<SpdxToken>,
+    position: usize,
+}
+
+impl SpdxParser {
+    fn parse_expression(&mut self) -> std::result::Result<(), String> {
+        self.parse_and_expression()?;
+        while self.take(|token| matches!(token, SpdxToken::Or)) {
+            self.parse_and_expression()?;
+        }
+        Ok(())
+    }
+
+    fn parse_and_expression(&mut self) -> std::result::Result<(), String> {
+        self.parse_primary()?;
+        while self.take(|token| matches!(token, SpdxToken::And)) {
+            self.parse_primary()?;
+        }
+        Ok(())
+    }
+
+    fn parse_primary(&mut self) -> std::result::Result<(), String> {
+        match self.tokens.get(self.position).copied() {
+            Some(SpdxToken::Identifier) => {
+                self.position += 1;
+                if self.take(|token| matches!(token, SpdxToken::With)) {
+                    match self.tokens.get(self.position) {
+                        Some(SpdxToken::Identifier) => self.position += 1,
+                        _ => {
+                            return Err(
+                                "package.license `WITH` must be followed by an SPDX exception identifier; example: `Apache-2.0 WITH LLVM-exception`".into(),
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Some(SpdxToken::LeftParenthesis) => {
+                self.position += 1;
+                self.parse_expression()?;
+                if !self.take(|token| matches!(token, SpdxToken::RightParenthesis)) {
+                    return Err(
+                        "package.license has an unmatched `(`; example: `(MIT OR Apache-2.0) AND BSD-2-Clause`".into(),
+                    );
+                }
+                Ok(())
+            }
+            Some(token) => Err(format!(
+                "package.license expected a license identifier or `(`, found `{}`; example: `MIT OR Apache-2.0`",
+                token.display()
+            )),
+            None => Err(
+                "package.license ended before a license identifier; example: `MIT OR Apache-2.0`"
+                    .into(),
+            ),
+        }
+    }
+
+    fn take(&mut self, predicate: impl FnOnce(SpdxToken) -> bool) -> bool {
+        if self
+            .tokens
+            .get(self.position)
+            .copied()
+            .is_some_and(predicate)
+        {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn validate_https_url(value: &str, field: &str) -> std::result::Result<(), String> {
+    validate_manifest_text(value, 9, 2_048, field)?;
+    let Some(remainder) = value.strip_prefix("https://") else {
+        return Err(format!(
+            "{field} `{value}` must be an absolute HTTPS URL; example: `https://example.com/project`"
+        ));
+    };
+    if value.bytes().any(|byte| {
+        byte.is_ascii_control() || byte.is_ascii_whitespace() || matches!(byte, b'\\' | b'@')
+    }) {
+        return Err(format!(
+            "{field} `{value}` must not contain credentials, whitespace, controls, or backslashes"
+        ));
+    }
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = authority
+        .rsplit_once(':')
+        .map_or((authority, None), |(host, port)| (host, Some(port)));
+    let labels = host.split('.').collect::<Vec<_>>();
+    let valid_host = labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+    let valid_port = port.is_none_or(|port| {
+        !port.is_empty()
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|value| value != 0)
+    });
+    if !valid_host || !valid_port {
+        return Err(format!(
+            "{field} `{value}` has an invalid HTTPS authority; example: `https://example.com/project`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_feature_name(value: &str) -> std::result::Result<(), String> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value.as_bytes()[0].is_ascii_alphanumeric()
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'+' | b'.'))
+    {
+        return Err(
+            "must start with an ASCII letter or digit and contain 1..=64 ASCII letters, digits, hyphens, underscores, pluses, or dots".into(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_named_feature_list(values: &[String], field: &str) -> std::result::Result<(), String> {
+    if values.len() > MAX_GRAPH_ITEMS {
+        return Err(format!(
+            "{field} cannot contain more than {MAX_GRAPH_ITEMS} entries"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for value in values {
+        validate_feature_name(value).map_err(|message| format!("{field} `{value}` {message}"))?;
+        if !seen.insert(value) {
+            return Err(format!("{field} contains duplicate `{value}`"));
+        }
+    }
+    Ok(())
 }
 
 fn collect_manifest_files(root: &Path, depth: usize, output: &mut Vec<PathBuf>) -> Result<()> {

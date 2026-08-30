@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use semver::{Version, VersionReq};
 use serde::Serialize;
 
 use crate::{Error, InitPhase, ModuleCatalog, ModuleKind, ModuleManifest, Result};
@@ -298,28 +299,21 @@ pub struct GraphNode {
 }
 
 pub(crate) fn validate_catalog_graph(catalog: &ModuleCatalog) -> Result<()> {
-    let mut commands: BTreeMap<&str, &str> = BTreeMap::new();
-    for (name, loaded) in catalog.iter() {
-        for command in &loaded.manifest.shell_commands {
-            if let Some(first) = commands.insert(command, name) {
-                return Err(Error::DuplicateShellCommand {
-                    command: command.clone(),
-                    first: first.into(),
-                    second: name.into(),
-                });
-            }
-        }
-        for dependency in loaded
-            .manifest
-            .dependencies
-            .iter()
-            .chain(&loaded.manifest.optional_dependencies)
-        {
+    for (_, loaded) in catalog.iter() {
+        for dependency in &loaded.manifest.dependencies {
             let dependency_manifest = &catalog
                 .get(dependency)
                 .expect("catalog dependency presence was validated")
                 .manifest;
             validate_phase_edge(&loaded.manifest, dependency_manifest)?;
+        }
+        for capability in &loaded.manifest.requires {
+            if catalog.providers(capability).next().is_none() {
+                return Err(Error::MissingCapabilityProvider {
+                    module: loaded.manifest.name.clone(),
+                    capability: capability.clone(),
+                });
+            }
         }
     }
 
@@ -350,6 +344,19 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    resolve_modules_with_features(catalog, enabled, &BTreeMap::new())
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn resolve_modules_with_features<I, S>(
+    catalog: &ModuleCatalog,
+    enabled: I,
+    configured_features: &BTreeMap<String, Vec<String>>,
+) -> Result<ResolvedGraph>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
     let requested = enabled
         .into_iter()
         .map(|value| value.as_ref().to_owned())
@@ -365,6 +372,8 @@ where
             .or_default()
             .insert(InclusionReason::Requested);
     }
+    validate_feature_configuration(catalog, configured_features)?;
+    let mut activated_optional_edges = BTreeSet::new();
 
     loop {
         let mut changed = false;
@@ -375,12 +384,32 @@ where
                 .ok_or_else(|| Error::UnknownModule(name.clone()))?
                 .manifest;
             for dependency in &manifest.dependencies {
+                if !catalog.contains(dependency) {
+                    return Err(Error::UnknownDependency {
+                        module: name.clone(),
+                        dependency: dependency.clone(),
+                    });
+                }
                 reasons.entry(dependency.clone()).or_default().insert(
                     InclusionReason::Dependency {
                         required_by: name.clone(),
                     },
                 );
                 changed |= active.insert(dependency.clone());
+            }
+            if let Some(features) = configured_features.get(name) {
+                for feature in features {
+                    for dependency in &manifest.feature_dependencies[feature] {
+                        validate_optional_dependency(catalog, manifest, dependency)?;
+                        activated_optional_edges.insert((dependency.clone(), name.clone()));
+                        reasons.entry(dependency.clone()).or_default().insert(
+                            InclusionReason::Dependency {
+                                required_by: name.clone(),
+                            },
+                        );
+                        changed |= active.insert(dependency.clone());
+                    }
+                }
             }
         }
         if changed {
@@ -393,21 +422,37 @@ where
                 let provider = active
                     .iter()
                     .find(|candidate| {
-                        catalog
-                            .get(candidate.as_str())
-                            .is_some_and(|loaded| loaded.manifest.provides.contains(capability))
+                        catalog.get(candidate.as_str()).is_some_and(|loaded| {
+                            loaded.manifest.provides.contains(capability)
+                                && provider_is_compatible(catalog, candidate, &active)
+                        })
                     })
                     .cloned()
                     .or_else(|| {
                         catalog
                             .providers(capability)
-                            .next()
+                            .find(|loaded| {
+                                provider_is_compatible(catalog, &loaded.manifest.name, &active)
+                            })
                             .map(|loaded| loaded.manifest.name.clone())
-                    })
-                    .ok_or_else(|| Error::MissingCapabilityProvider {
+                    });
+                let Some(provider) = provider else {
+                    let candidates = catalog
+                        .providers(capability)
+                        .map(|loaded| loaded.manifest.name.clone())
+                        .collect::<Vec<_>>();
+                    if candidates.is_empty() {
+                        return Err(Error::MissingCapabilityProvider {
+                            module: name.clone(),
+                            capability: capability.clone(),
+                        });
+                    }
+                    return Err(Error::NoCompatibleCapabilityProvider {
                         module: name.clone(),
                         capability: capability.clone(),
-                    })?;
+                        candidates,
+                    });
+                };
                 if provider != *name {
                     reasons.entry(provider.clone()).or_default().insert(
                         InclusionReason::CapabilityProvider {
@@ -424,6 +469,28 @@ where
         }
     }
 
+    for module in configured_features.keys() {
+        if !active.contains(module) {
+            return Err(Error::InvalidConfig(format!(
+                "module features were configured for inactive module `{module}`"
+            )));
+        }
+    }
+
+    for name in &active {
+        let manifest = &catalog.get(name).expect("active module is known").manifest;
+        if manifest.feature_dependencies.is_empty() {
+            for dependency in &manifest.optional_dependencies {
+                if active.contains(dependency) {
+                    validate_optional_dependency(catalog, manifest, dependency)?;
+                    activated_optional_edges.insert((dependency.clone(), name.clone()));
+                }
+            }
+        }
+    }
+
+    validate_active_contracts(catalog, &active)?;
+
     let mut graph_edges = BTreeSet::new();
     for name in &active {
         let manifest = &catalog.get(name).expect("active module is known").manifest;
@@ -434,24 +501,22 @@ where
                 kind: GraphEdgeKind::Dependency,
             });
         }
-        for dependency in &manifest.optional_dependencies {
-            if active.contains(dependency) {
-                graph_edges.insert(GraphEdge {
-                    from: dependency.clone(),
-                    to: name.clone(),
-                    kind: GraphEdgeKind::OptionalDependency,
-                });
-            }
+        for (dependency, dependent) in activated_optional_edges
+            .iter()
+            .filter(|(_, dependent)| dependent == name)
+        {
+            graph_edges.insert(GraphEdge {
+                from: dependency.clone(),
+                to: dependent.clone(),
+                kind: GraphEdgeKind::OptionalDependency,
+            });
         }
         for capability in &manifest.requires {
-            if let Some(provider) = active.iter().find(|candidate| {
-                catalog
-                    .get(candidate.as_str())
-                    .is_some_and(|loaded| loaded.manifest.provides.contains(capability))
-            }) && provider != name
+            if let Some(provider) = find_active_provider(catalog, &active, capability)
+                && provider != *name
             {
                 graph_edges.insert(GraphEdge {
-                    from: provider.clone(),
+                    from: provider,
                     to: name.clone(),
                     kind: GraphEdgeKind::Capability {
                         capability: capability.clone(),
@@ -514,6 +579,193 @@ where
         edges: graph_edges.into_iter().collect(),
         reasons,
     })
+}
+
+fn validate_active_contracts(catalog: &ModuleCatalog, active: &BTreeSet<String>) -> Result<()> {
+    let mut commands: BTreeMap<&str, &str> = BTreeMap::new();
+    for name in active {
+        let manifest = &catalog.get(name).expect("active module is known").manifest;
+        for command in &manifest.shell_commands {
+            if let Some(first) = commands.insert(command, name) {
+                return Err(Error::DuplicateShellCommand {
+                    command: command.clone(),
+                    first: first.into(),
+                    second: name.clone(),
+                });
+            }
+        }
+        for other in &manifest.conflicts {
+            if active.contains(other) {
+                let (first, second) = if name < other {
+                    (name.clone(), other.clone())
+                } else {
+                    (other.clone(), name.clone())
+                };
+                return Err(Error::ModuleConflict { first, second });
+            }
+        }
+    }
+
+    let mut providers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut exclusive = BTreeSet::new();
+    for name in active {
+        let manifest = &catalog.get(name).expect("active module is known").manifest;
+        for capability in &manifest.provides {
+            providers.entry(capability).or_default().push(name);
+        }
+        exclusive.extend(manifest.exclusive_provides.iter().map(String::as_str));
+    }
+    for capability in exclusive {
+        let capability_providers = &providers[capability];
+        if capability_providers.len() > 1 {
+            return Err(Error::ExclusiveCapabilityConflict {
+                capability: capability.into(),
+                first: capability_providers[0].into(),
+                second: capability_providers[1].into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_feature_configuration(
+    catalog: &ModuleCatalog,
+    configured_features: &BTreeMap<String, Vec<String>>,
+) -> Result<()> {
+    for (module, features) in configured_features {
+        let manifest = &catalog
+            .get(module)
+            .ok_or_else(|| {
+                Error::InvalidConfig(format!(
+                    "module features reference unknown module `{module}`"
+                ))
+            })?
+            .manifest;
+        for feature in features {
+            if !manifest.feature_dependencies.contains_key(feature) {
+                return Err(Error::InvalidConfig(format!(
+                    "unknown feature `{feature}` for module `{module}`"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_optional_dependency(
+    catalog: &ModuleCatalog,
+    module: &ModuleManifest,
+    dependency: &str,
+) -> Result<()> {
+    let dependency_manifest = &catalog
+        .get(dependency)
+        .ok_or_else(|| Error::UnknownDependency {
+            module: module.name.clone(),
+            dependency: dependency.into(),
+        })?
+        .manifest;
+    let requirement_text = module
+        .optional_dependency_requirements
+        .get(dependency)
+        .map_or("*", String::as_str);
+    let requirement = VersionReq::parse(requirement_text).map_err(|error| {
+        Error::InvalidConfig(format!(
+            "module `{}` optional dependency `{dependency}` has invalid version requirement: {error}",
+            module.name
+        ))
+    })?;
+    let actual = Version::parse(&dependency_manifest.version).map_err(|error| {
+        Error::InvalidConfig(format!(
+            "module `{dependency}` has invalid version while resolving optional dependency: {error}"
+        ))
+    })?;
+    if !requirement.matches(&actual) {
+        return Err(Error::IncompatibleDependencyVersion {
+            module: module.name.clone(),
+            dependency: dependency.into(),
+            requirement: requirement.to_string(),
+            actual: actual.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn provider_is_compatible(
+    catalog: &ModuleCatalog,
+    candidate: &str,
+    active: &BTreeSet<String>,
+) -> bool {
+    let mut candidate_closure = BTreeSet::from([candidate.to_owned()]);
+    extend_required_dependency_closure(catalog, &mut candidate_closure);
+    if dependency_sets_conflict(catalog, &candidate_closure, &candidate_closure) {
+        return false;
+    }
+
+    let mut active_closure = active.clone();
+    extend_required_dependency_closure(catalog, &mut active_closure);
+    !dependency_sets_conflict(catalog, &candidate_closure, &active_closure)
+}
+
+fn extend_required_dependency_closure(catalog: &ModuleCatalog, modules: &mut BTreeSet<String>) {
+    let mut pending = modules.iter().cloned().collect::<Vec<_>>();
+    while let Some(module) = pending.pop() {
+        let manifest = &catalog
+            .get(&module)
+            .expect("dependency closure modules are known")
+            .manifest;
+        for dependency in &manifest.dependencies {
+            if modules.insert(dependency.clone()) {
+                pending.push(dependency.clone());
+            }
+        }
+    }
+}
+
+fn dependency_sets_conflict(
+    catalog: &ModuleCatalog,
+    first: &BTreeSet<String>,
+    second: &BTreeSet<String>,
+) -> bool {
+    first.iter().any(|first_name| {
+        second
+            .iter()
+            .any(|second_name| modules_conflict(catalog, first_name, second_name))
+    })
+}
+
+fn modules_conflict(catalog: &ModuleCatalog, first: &str, second: &str) -> bool {
+    if first == second {
+        return false;
+    }
+    let first_manifest = &catalog
+        .get(first)
+        .expect("conflict-check module is known")
+        .manifest;
+    let second_manifest = &catalog
+        .get(second)
+        .expect("conflict-check module is known")
+        .manifest;
+    first_manifest.conflicts.iter().any(|name| name == second)
+        || second_manifest.conflicts.iter().any(|name| name == first)
+}
+
+fn find_active_provider(
+    catalog: &ModuleCatalog,
+    active: &BTreeSet<String>,
+    capability: &str,
+) -> Option<String> {
+    active
+        .iter()
+        .find(|candidate| {
+            catalog.get(candidate.as_str()).is_some_and(|loaded| {
+                loaded
+                    .manifest
+                    .provides
+                    .iter()
+                    .any(|item| item == capability)
+            })
+        })
+        .cloned()
 }
 
 fn validate_phase_edge(dependent: &ModuleManifest, dependency: &ModuleManifest) -> Result<()> {

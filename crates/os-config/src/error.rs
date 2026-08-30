@@ -27,8 +27,12 @@ pub enum Error {
     #[error("invalid configuration: {0}")]
     InvalidConfig(String),
 
-    #[error("invalid module manifest `{module}`: {message}")]
-    InvalidManifest { module: String, message: String },
+    #[error("invalid module manifest {path} for `{module}`: {message}", path = .path.display())]
+    InvalidManifest {
+        path: PathBuf,
+        module: String,
+        message: String,
+    },
 
     #[error("invalid profile `{profile}`: {message}")]
     InvalidProfile { profile: String, message: String },
@@ -50,6 +54,16 @@ pub enum Error {
     #[error("module `{module}` depends on unknown module `{dependency}`")]
     UnknownDependency { module: String, dependency: String },
 
+    #[error(
+        "module `{module}` requires `{dependency}` version `{requirement}`, but catalog contains `{actual}`"
+    )]
+    IncompatibleDependencyVersion {
+        module: String,
+        dependency: String,
+        requirement: String,
+        actual: String,
+    },
+
     #[error("unknown enabled module `{0}`")]
     UnknownModule(String),
 
@@ -67,6 +81,16 @@ pub enum Error {
     MissingCapabilityProvider { module: String, capability: String },
 
     #[error(
+        "module `{module}` requires capability `{capability}`, but no provider's dependency closure is compatible with the active modules (candidates: {candidates})",
+        candidates = .candidates.join(", ")
+    )]
+    NoCompatibleCapabilityProvider {
+        module: String,
+        capability: String,
+        candidates: Vec<String>,
+    },
+
+    #[error(
         "initialization phase inversion: `{module}` ({module_phase}) requires `{dependency}` ({dependency_phase})"
     )]
     PhaseInversion {
@@ -79,6 +103,18 @@ pub enum Error {
     #[error("shell command `{command}` is provided by both `{first}` and `{second}`")]
     DuplicateShellCommand {
         command: String,
+        first: String,
+        second: String,
+    },
+
+    #[error("active modules `{first}` and `{second}` conflict")]
+    ModuleConflict { first: String, second: String },
+
+    #[error(
+        "capability `{capability}` is exclusive but is provided by active modules `{first}` and `{second}`"
+    )]
+    ExclusiveCapabilityConflict {
+        capability: String,
         first: String,
         second: String,
     },

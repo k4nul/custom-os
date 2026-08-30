@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use os_config::{
     ConfigFieldSchema, ConfigValueType, Error, InclusionReason, InitPhase, ModuleCatalog,
-    ModuleImplementation, ModuleKind, ModuleManifest, OsConfig, ProfileCatalog, ProfileManifest,
-    QemuAccelerator, TargetArchitecture, validate_safe_relative_path,
+    ModuleCompatibility, ModuleImplementation, ModuleKind, ModuleManifest, ModulePackageMetadata,
+    OsConfig, ProfileCatalog, ProfileManifest, QemuAccelerator, TargetArchitecture,
+    validate_safe_relative_path,
 };
 
 const COMPLETE_CONFIG: &str = r#"
@@ -293,8 +294,10 @@ fn rejects_missing_capabilities_phase_inversions_and_command_collisions() {
     first.shell_commands.push("audit".into());
     let mut second = module("second", InitPhase::RuntimeReady);
     second.shell_commands.push("audit".into());
+    let catalog = ModuleCatalog::from_manifests([first, second]).unwrap();
+    catalog.resolve(["first"]).unwrap();
     assert!(matches!(
-        ModuleCatalog::from_manifests([first, second]),
+        catalog.resolve(["first", "second"]),
         Err(Error::DuplicateShellCommand { command, .. }) if command == "audit"
     ));
 }
@@ -552,7 +555,7 @@ fn rejects_unsafe_cross_platform_paths() {
     let unsafe_manifest = nested_manifest("serial", "../serial");
     assert!(matches!(
         ModuleManifest::from_toml_str(&unsafe_manifest),
-        Err(Error::UnsafePath { .. })
+        Err(Error::InvalidManifest { .. })
     ));
 }
 
@@ -582,17 +585,25 @@ fn loads_caller_directories_and_reports_duplicate_manifests() {
 
 fn module(name: &str, init_phase: InitPhase) -> ModuleManifest {
     ModuleManifest {
+        manifest_path: PathBuf::from("<test>"),
         schema_version: 1,
         name: name.into(),
         version: "0.1.0".into(),
         description: format!("{name} module"),
+        package: ModulePackageMetadata::default(),
+        compatibility: ModuleCompatibility::default(),
         kind: ModuleKind::KernelService,
         dependencies: Vec::new(),
         optional_dependencies: Vec::new(),
+        dependency_requirements: BTreeMap::new(),
+        optional_dependency_requirements: BTreeMap::new(),
         provides: Vec::new(),
+        exclusive_provides: Vec::new(),
         requires: Vec::new(),
         init_phase,
         shell_commands: Vec::new(),
+        feature_dependencies: BTreeMap::new(),
+        conflicts: Vec::new(),
         config_schema: BTreeMap::new(),
         crate_path: PathBuf::from(format!("modules/{name}")),
         implementation: ModuleImplementation {
@@ -601,6 +612,11 @@ fn module(name: &str, init_phase: InitPhase) -> ModuleManifest {
             registration: format!("{}::register", name.replace('-', "_")),
             no_std: true,
             unsafe_allowed: false,
+            default_features: true,
+            features: Vec::new(),
+            target_features: Vec::new(),
+            build_rs: true,
+            generated_code: true,
         },
     }
 }

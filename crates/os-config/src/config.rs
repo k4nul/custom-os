@@ -5,7 +5,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::error::read_to_string;
-use crate::names::{validate_command_name, validate_feature_name};
+use crate::names::{validate_command_name, validate_feature_name, validate_slug};
 use crate::{
     BOOTSTRAP_MODULES, Error, ProfileCatalog, Result, SCHEMA_VERSION, validate_module_name,
     validate_os_name, validate_profile_name, validate_safe_relative_path,
@@ -122,6 +122,23 @@ impl OsConfig {
             self.modules.config.len(),
             MAX_MODULE_CONFIGS,
         )?;
+        validate_count(
+            "module feature sections",
+            self.modules.features.len(),
+            MAX_MODULES,
+        )?;
+        for (module, features) in &self.modules.features {
+            validate_module_name(module)?;
+            validate_count(
+                &format!("features for module `{module}`"),
+                features.len(),
+                MAX_KERNEL_FEATURES,
+            )?;
+            validate_unique("module feature", features)?;
+            for feature in features {
+                validate_slug(feature, "module feature").map_err(Error::InvalidConfig)?;
+            }
+        }
         for (module, value) in &self.modules.config {
             validate_module_name(module)?;
             if !value.is_table() {
@@ -295,6 +312,8 @@ impl Default for ProfileSelection {
 pub struct ModuleSelection {
     #[serde(default = "default_modules")]
     pub enabled: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub config: BTreeMap<String, toml::Value>,
 }
@@ -303,6 +322,7 @@ impl Default for ModuleSelection {
     fn default() -> Self {
         Self {
             enabled: default_modules(),
+            features: BTreeMap::new(),
             config: BTreeMap::new(),
         }
     }
