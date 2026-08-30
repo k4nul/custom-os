@@ -1,0 +1,46 @@
+schema_version = 2
+
+[package]
+display_name = "{{MODULE_DISPLAY_NAME}} Module"
+authors = ["Module Author"]
+publisher = "module-author"
+license = "MIT"
+repository = "https://example.com/custom-os-module-{{MODULE_NAME}}"
+documentation = "https://example.com/custom-os-module-{{MODULE_NAME}}#readme"
+keywords = ["custom-os", "module"]
+
+[compatibility]
+framework = "^0.2.0"
+sdk = "^1.0.0"
+architectures = ["x86_64"]
+boot_modes = ["uefi"]
+rust_toolchain = "nightly-2026-07-20"
+
+[module]
+name = "{{MODULE_NAME}}"
+version = "0.1.0"
+description = "An external {{MODULE_NAME}} shell command."
+kind = "shell-command"
+phase = "user-interface-ready"
+dependencies = {}
+optional_dependencies = {}
+provides = []
+exclusive_provides = []
+requires = ["shell.commands"]
+commands = ["{{MODULE_NAME}}"]
+features = {}
+conflicts = []
+
+[build]
+crate_path = "."
+package = "custom-os-module-{{MODULE_NAME}}"
+registration = "custom_os_module_{{MODULE_CRATE_NAME}}::REGISTRATION"
+no_std = true
+unsafe_allowed = false
+default_features = false
+features = []
+target_features = []
+build_rs = false
+generated_code = false
+
+[config_schema]

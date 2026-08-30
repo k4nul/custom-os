@@ -4,7 +4,10 @@ use std::path::Path;
 use custom_os_config::OsConfig;
 
 use crate::cli::ModuleCommand;
-use crate::commands::{io::write_atomic, new::scaffold_module};
+use crate::commands::{
+    io::write_atomic,
+    new::{scaffold_external_module, scaffold_module},
+};
 use crate::project::Project;
 
 pub fn execute(root: &Path, command: ModuleCommand) -> Result<(), String> {
@@ -12,7 +15,14 @@ pub fn execute(root: &Path, command: ModuleCommand) -> Result<(), String> {
         ModuleCommand::List => list(root),
         ModuleCommand::Add { module } => add(root, &module),
         ModuleCommand::Remove { module } => remove(root, &module),
-        ModuleCommand::New { name } => scaffold_module(root, &name),
+        ModuleCommand::New {
+            name,
+            external: false,
+        } => scaffold_module(root, &name),
+        ModuleCommand::New {
+            name,
+            external: true,
+        } => scaffold_external_module(root, &name),
     }
 }
 

@@ -1,0 +1,12 @@
+[package]
+name = "custom-os-module-{{MODULE_NAME}}"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "An external {{MODULE_NAME}} module for custom-os."
+license = "MIT"
+repository = "https://example.com/custom-os-module-{{MODULE_NAME}}"
+publish = false
+
+[dependencies]
+custom-os-module-sdk = "=0.2.0"

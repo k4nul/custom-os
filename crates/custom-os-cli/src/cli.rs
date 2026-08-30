@@ -73,9 +73,54 @@ pub enum ProfileCommand {
 #[derive(Debug, Subcommand)]
 pub enum ModuleCommand {
     List,
-    Add { module: String },
-    Remove { module: String },
-    New { name: String },
+    Add {
+        module: String,
+    },
+    Remove {
+        module: String,
+    },
+    New {
+        name: String,
+        /// Create an independent schema-2 module outside an OS project.
+        #[arg(long)]
+        external: bool,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_new_defaults_to_an_internal_scaffold() {
+        let cli = Cli::try_parse_from(["custom-os", "module", "new", "metrics"]).unwrap();
+
+        assert!(matches!(
+            cli.command,
+            Command::Module {
+                command: ModuleCommand::New {
+                    name,
+                    external: false,
+                },
+            } if name == "metrics"
+        ));
+    }
+
+    #[test]
+    fn module_new_accepts_the_external_flag() {
+        let cli =
+            Cli::try_parse_from(["custom-os", "module", "new", "metrics", "--external"]).unwrap();
+
+        assert!(matches!(
+            cli.command,
+            Command::Module {
+                command: ModuleCommand::New {
+                    name,
+                    external: true,
+                },
+            } if name == "metrics"
+        ));
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

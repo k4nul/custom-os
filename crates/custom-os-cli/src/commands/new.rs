@@ -12,6 +12,9 @@ use crate::project::{Project, canonical_directory, framework_root};
 
 static OS_TEMPLATE: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../templates/os");
 static MODULE_TEMPLATE: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../templates/module");
+static EXTERNAL_MODULE_TEMPLATE: Dir<'_> =
+    include_dir!("$CARGO_MANIFEST_DIR/../../templates/external-module");
+const EXTERNAL_MODULE_PACKAGE_PREFIX: &str = "custom-os-module-";
 
 pub fn execute(base: &Path, args: &NewArgs) -> Result<(), String> {
     validate_project_slug(&args.name)?;
@@ -120,6 +123,44 @@ pub fn scaffold_module(root: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn scaffold_external_module(base: &Path, name: &str) -> Result<(), String> {
+    validate_external_module_slug(name)?;
+    let base = canonical_directory(base, "destination")?;
+    let target = base.join(name);
+    reject_new_target(&target)?;
+
+    let framework = framework_root()?;
+    let revision = published_framework_revision(&framework)?;
+    let module_crate_name = name.replace('-', "_");
+    let display_name = derive_display_name(name);
+    let replacements = BTreeMap::from([
+        ("{{MODULE_NAME}}", name),
+        ("{{MODULE_CRATE_NAME}}", module_crate_name.as_str()),
+        ("{{MODULE_DISPLAY_NAME}}", display_name.as_str()),
+        ("{{FRAMEWORK_REVISION}}", revision.as_str()),
+    ]);
+    fs::create_dir(&target).map_err(|error| {
+        format!(
+            "cannot create external module directory {}: {error}",
+            target.display()
+        )
+    })?;
+    let result =
+        render_directory(&EXTERNAL_MODULE_TEMPLATE, &target, &replacements).and_then(|()| {
+            ModuleManifest::load(target.join("custom-os-module.toml"))
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&target);
+        return Err(error);
+    }
+
+    println!("created external module scaffold: {}", target.display());
+    println!("next: review {}/README.md", target.display());
+    Ok(())
+}
+
 fn render_directory(
     template: &Dir<'_>,
     target: &Path,
@@ -178,6 +219,17 @@ fn validate_project_slug(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_external_module_slug(name: &str) -> Result<(), String> {
+    validate_project_slug(name)?;
+    let maximum = 64 - EXTERNAL_MODULE_PACKAGE_PREFIX.len();
+    if name.len() > maximum {
+        return Err(format!(
+            "external module names must be at most {maximum} bytes so the generated Cargo package name remains valid"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_plain_text(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 128
@@ -224,6 +276,89 @@ fn git_revision(framework: &Path) -> String {
         .unwrap_or_else(|| "unpublished".into())
 }
 
+fn published_framework_revision(framework: &Path) -> Result<String, String> {
+    let revision_output = Command::new("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(framework)
+        .output()
+        .map_err(|error| format!("cannot inspect framework Git revision: {error}"))?;
+    if !revision_output.status.success() {
+        return Err(
+            "external module CI requires an official custom-os Git checkout with a published commit"
+                .into(),
+        );
+    }
+    let revision = String::from_utf8(revision_output.stdout)
+        .map_err(|_| "framework Git revision is not UTF-8".to_owned())?;
+    let revision = revision.trim();
+    if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("framework Git revision must be a 40-character object ID".into());
+    }
+
+    let origin_output = Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .current_dir(framework)
+        .output()
+        .map_err(|error| format!("cannot inspect framework Git origin: {error}"))?;
+    if !origin_output.status.success() {
+        return Err("external module CI requires the official custom-os Git origin".into());
+    }
+    let origin = String::from_utf8(origin_output.stdout)
+        .map_err(|_| "framework Git origin is not UTF-8".to_owned())?;
+    let origin = origin.trim().trim_end_matches('/');
+    if !matches!(
+        origin,
+        "https://github.com/k4nul/custom-os"
+            | "https://github.com/k4nul/custom-os.git"
+            | "git@github.com:k4nul/custom-os.git"
+            | "ssh://git@github.com/k4nul/custom-os.git"
+    ) {
+        return Err(
+            "external module CI requires framework origin https://github.com/k4nul/custom-os.git; set CUSTOM_OS_FRAMEWORK_ROOT to an official checkout"
+                .into(),
+        );
+    }
+
+    let branches_output = Command::new("git")
+        .args([
+            "branch",
+            "--remotes",
+            "--contains",
+            revision,
+            "--format=%(refname:short)",
+        ])
+        .current_dir(framework)
+        .output()
+        .map_err(|error| format!("cannot verify published framework revision: {error}"))?;
+    if !branches_output.status.success() {
+        return Err("cannot verify whether the framework revision is published".into());
+    }
+    let branches = String::from_utf8(branches_output.stdout)
+        .map_err(|_| "framework remote branches are not UTF-8".to_owned())?;
+    let published_branch = branches
+        .lines()
+        .map(str::trim)
+        .any(|line| line.starts_with("origin/"));
+    let tags_output = Command::new("git")
+        .args(["tag", "--points-at", revision])
+        .current_dir(framework)
+        .output()
+        .map_err(|error| format!("cannot inspect framework release tags: {error}"))?;
+    if !tags_output.status.success() {
+        return Err("cannot verify framework release tags".into());
+    }
+    let tags = String::from_utf8(tags_output.stdout)
+        .map_err(|_| "framework release tags are not UTF-8".to_owned())?;
+    let release_tag = format!("v{VERSION}");
+    let published_release = tags.lines().map(str::trim).any(|tag| tag == release_tag);
+    if !published_branch && !published_release {
+        return Err(format!(
+            "framework revision {revision} is not reachable from an origin remote-tracking branch or the {release_tag} release tag; publish it before generating external module CI"
+        ));
+    }
+    Ok(revision.to_ascii_lowercase())
+}
+
 #[cfg(unix)]
 fn make_scripts_executable(root: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -259,6 +394,20 @@ mod tests {
         for name in ["../escape", "Upper", "has space", "-leading"] {
             assert!(validate_project_slug(name).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn external_module_name_accounts_for_the_cargo_package_prefix() {
+        assert!(validate_external_module_slug(&"a".repeat(47)).is_ok());
+        let error = validate_external_module_slug(&"a".repeat(48)).unwrap_err();
+        assert!(error.contains("at most 47 bytes"), "{error}");
+    }
+
+    #[test]
+    fn published_revision_rejects_a_non_git_framework() {
+        let framework = tempfile::tempdir().unwrap();
+        let error = published_framework_revision(framework.path()).unwrap_err();
+        assert!(error.contains("official custom-os Git checkout"), "{error}");
     }
 
     #[test]
