@@ -10,7 +10,7 @@ use os_config::{
 };
 
 const COMPLETE_CONFIG: &str = r#"
-schema = 1
+schema = 2
 
 [os]
 name = "My Research OS"
@@ -89,7 +89,7 @@ fn parses_every_configuration_section_and_round_trips() {
 
 #[test]
 fn rejects_wrong_schema_unsupported_target_and_missing_bootstrap() {
-    let wrong_schema = COMPLETE_CONFIG.replacen("schema = 1", "schema = 2", 1);
+    let wrong_schema = COMPLETE_CONFIG.replacen("schema = 2", "schema = 1", 1);
     assert!(matches!(
         OsConfig::from_toml_str(&wrong_schema),
         Err(Error::InvalidConfig(message)) if message.contains("unsupported schema")

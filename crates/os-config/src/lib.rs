@@ -8,9 +8,9 @@ mod names;
 mod profile;
 
 pub use config::{
-    BootMode, KernelConfig, LogLevel, LoggingConfig, MemoryConfig, ModuleSelection, OsConfig,
-    OsMetadata, ProfileSelection, QemuAccelerator, QemuConfig, ShellConfig, TargetArchitecture,
-    TargetConfig, TestConfig,
+    BootMode, KernelConfig, LogLevel, LoggingConfig, MemoryConfig, ModuleSelection,
+    ModuleSourcePolicy, OsConfig, OsMetadata, ProfileSelection, QemuAccelerator, QemuConfig,
+    ShellConfig, TargetArchitecture, TargetConfig, TestConfig,
 };
 pub use error::{Error, Result};
 pub use graph::{GraphEdge, GraphEdgeKind, GraphModel, GraphNode, InclusionReason, ResolvedGraph};
@@ -24,8 +24,11 @@ pub use names::{
 };
 pub use profile::{ProfileCatalog, ProfileManifest, ResolvedProfile};
 
-/// Configuration schema supported by this crate.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Current `custom-os.toml` configuration schema.
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// Legacy `custom-os.toml` schema accepted only by the explicit migration loader.
+pub const LEGACY_OS_CONFIG_SCHEMA_VERSION: u32 = 1;
 
 /// Current version of the independently versioned external module manifest.
 pub const MODULE_MANIFEST_SCHEMA_VERSION: u32 = 2;

@@ -11,12 +11,13 @@ use crate::names::{validate_command_name, validate_slug};
 use crate::{
     Error, FRAMEWORK_API_VERSION, MODULE_MANIFEST_SCHEMA_VERSION, MODULE_SDK_API_VERSION,
     MODULE_SDK_ARCHITECTURES, MODULE_SDK_BOOT_MODES, MODULE_SDK_RUST_TOOLCHAIN, OsConfig,
-    ResolvedGraph, Result, SCHEMA_VERSION, validate_capability_name, validate_module_name,
+    ResolvedGraph, Result, validate_capability_name, validate_module_name,
     validate_safe_relative_path,
 };
 
 const MAX_MANIFESTS: usize = 1_024;
 const MAX_GRAPH_ITEMS: usize = 256;
+const LEGACY_MODULE_MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModuleManifest {
@@ -86,7 +87,7 @@ impl ModuleManifest {
             .to_owned();
         let schema_version = manifest_schema(table, &module_name, path)?;
         let mut manifest = match schema_version {
-            SCHEMA_VERSION => {
+            LEGACY_MODULE_MANIFEST_SCHEMA_VERSION => {
                 if table.contains_key("module") {
                     parse_toml::<LegacyNestedManifest>(source, path)?.normalize()
                 } else {
@@ -108,7 +109,7 @@ impl ModuleManifest {
                     path: path.to_path_buf(),
                     module: module_name,
                     message: format!(
-                        "unsupported schema version {unsupported}; expected {SCHEMA_VERSION} or {MODULE_MANIFEST_SCHEMA_VERSION}"
+                        "unsupported schema version {unsupported}; expected {LEGACY_MODULE_MANIFEST_SCHEMA_VERSION} or {MODULE_MANIFEST_SCHEMA_VERSION}"
                     ),
                 });
             }
@@ -128,11 +129,11 @@ impl ModuleManifest {
         reason = "manifest validation keeps cross-field invariants in one ordered pass"
     )]
     pub fn validate(&self) -> Result<()> {
-        if self.schema_version != SCHEMA_VERSION
+        if self.schema_version != LEGACY_MODULE_MANIFEST_SCHEMA_VERSION
             && self.schema_version != MODULE_MANIFEST_SCHEMA_VERSION
         {
             return self.invalid(format!(
-                "unsupported schema_version {}; expected {SCHEMA_VERSION} or {MODULE_MANIFEST_SCHEMA_VERSION}",
+                "unsupported schema_version {}; expected {LEGACY_MODULE_MANIFEST_SCHEMA_VERSION} or {MODULE_MANIFEST_SCHEMA_VERSION}",
                 self.schema_version
             ));
         }
@@ -1256,7 +1257,7 @@ fn validate_supported_values(
     Ok(())
 }
 
-fn validate_license(value: &str) -> std::result::Result<(), String> {
+pub(crate) fn validate_license(value: &str) -> std::result::Result<(), String> {
     validate_manifest_text(value, 1, 128, "package.license")?;
     let tokens = tokenize_spdx(value)?;
     let mut parser = SpdxParser {

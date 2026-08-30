@@ -7,12 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::config::OsConfig;
 use crate::error::read_to_string;
 use crate::names::{validate_feature_name, validate_slug};
-use crate::{
-    BOOTSTRAP_MODULES, Error, Result, SCHEMA_VERSION, validate_module_name, validate_profile_name,
-};
+use crate::{BOOTSTRAP_MODULES, Error, Result, validate_module_name, validate_profile_name};
 
 const MAX_PROFILES: usize = 256;
 const MAX_PROFILE_ITEMS: usize = 256;
+const PROFILE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -67,9 +66,9 @@ impl ProfileManifest {
     ///
     /// Returns an error describing the first invalid profile field.
     pub fn validate(&self) -> Result<()> {
-        if self.schema != SCHEMA_VERSION {
+        if self.schema != PROFILE_SCHEMA_VERSION {
             return self.invalid(format!(
-                "unsupported schema {}; expected {SCHEMA_VERSION}",
+                "unsupported schema {}; expected {PROFILE_SCHEMA_VERSION}",
                 self.schema
             ));
         }

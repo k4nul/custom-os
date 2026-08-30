@@ -270,7 +270,7 @@ fn parse_git_source(value: &str) -> Result<GitSource, String> {
     if fragment.is_some_and(str::is_empty) {
         return Err("Git tag fragment cannot be empty".into());
     }
-    if without_fragment.contains('#') {
+    if fragment.is_some_and(|selector| selector.contains('#')) {
         return Err("Git source cannot contain more than one fragment".into());
     }
     let (repository, query) = without_fragment
@@ -573,6 +573,7 @@ mod tests {
         assert!(parse_install_source("git+https://example.com/repo?subdir=../escape").is_err());
         assert!(parse_install_source("git+https://example.com/repo?subdir=a%2fb").is_err());
         assert!(parse_install_source("git+https://example..com/repo#v1").is_err());
+        assert!(parse_install_source("git+https://example.com/repo#v1#v2").is_err());
         assert!(parse_install_source("git+https://example.com/repo#foo.lock").is_err());
         assert!(parse_install_source("git+https://example.com/repo#-release").is_err());
         assert!(

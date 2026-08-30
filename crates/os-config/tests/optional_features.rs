@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use os_config::{Error, GraphEdgeKind, InitPhase, ModuleCatalog, ModuleManifest, OsConfig, Result};
 
 const BASE_CONFIG: &str = r#"
-schema = 1
+schema = 2
 
 [os]
 name = "Feature Test OS"
@@ -86,9 +86,9 @@ fn optional_consumer() -> ModuleManifest {
 }
 
 #[test]
-fn module_feature_mapping_is_backward_compatible_and_round_trips() {
-    let legacy = OsConfig::from_toml_str(BASE_CONFIG).unwrap();
-    assert!(legacy.modules.features.is_empty());
+fn module_feature_mapping_defaults_empty_and_round_trips() {
+    let defaulted = OsConfig::from_toml_str(BASE_CONFIG).unwrap();
+    assert!(defaulted.modules.features.is_empty());
 
     let configured =
         format!("{BASE_CONFIG}\n[modules.features]\nconsumer = [\"helper-support\"]\n");

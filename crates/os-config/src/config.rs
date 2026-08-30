@@ -1,20 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use custom_os_module_package::{InstallSource, parse_install_source};
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::read_to_string;
+use crate::manifest::validate_license;
 use crate::names::{validate_command_name, validate_feature_name, validate_slug};
 use crate::{
-    BOOTSTRAP_MODULES, Error, ProfileCatalog, Result, SCHEMA_VERSION, validate_module_name,
-    validate_os_name, validate_profile_name, validate_safe_relative_path,
+    BOOTSTRAP_MODULES, Error, LEGACY_OS_CONFIG_SCHEMA_VERSION, ProfileCatalog, Result,
+    SCHEMA_VERSION, validate_module_name, validate_os_name, validate_profile_name,
+    validate_safe_relative_path,
 };
 
 const MAX_MODULES: usize = 256;
 const MAX_KERNEL_FEATURES: usize = 128;
 const MAX_MODULE_CONFIGS: usize = 256;
 const MAX_QEMU_ARGS: usize = 128;
+const MAX_SOURCE_SPEC_BYTES: usize = 2_048;
+const DEFAULT_MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+const DEFAULT_MAX_SOURCE_FILES: usize = 4_096;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -61,8 +67,73 @@ impl OsConfig {
         Self::parse(source, Path::new("<inline custom-os.toml>"))
     }
 
+    /// Loads a schema-1 `custom-os.toml` for an explicit migration operation.
+    ///
+    /// The returned value is upgraded in memory to the current schema. Normal
+    /// [`Self::load`] calls reject schema 1 rather than silently upgrading it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file is not a valid schema-1 configuration.
+    pub fn load_legacy_for_migration(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let source = read_to_string(path)?;
+        Self::parse_legacy_for_migration(&source, path)
+    }
+
+    /// Parses and upgrades schema-1 configuration for an explicit migration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the text is not a valid schema-1 configuration.
+    pub fn from_legacy_toml_str_for_migration(source: &str) -> Result<Self> {
+        Self::parse_legacy_for_migration(source, Path::new("<inline custom-os.toml>"))
+    }
+
     fn parse(source: &str, path: &Path) -> Result<Self> {
         let config: Self = toml::from_str(source).map_err(|source| Error::Toml {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn parse_legacy_for_migration(source: &str, path: &Path) -> Result<Self> {
+        let mut value: toml::Value = toml::from_str(source).map_err(|source| Error::Toml {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let table = value.as_table_mut().ok_or_else(|| {
+            Error::InvalidConfig("legacy configuration root must be a TOML table".into())
+        })?;
+        let schema = table
+            .get("schema")
+            .and_then(toml::Value::as_integer)
+            .ok_or_else(|| {
+                Error::InvalidConfig("legacy configuration must declare integer `schema`".into())
+            })?;
+        if schema != i64::from(LEGACY_OS_CONFIG_SCHEMA_VERSION) {
+            return Err(Error::InvalidConfig(format!(
+                "legacy migration requires schema {LEGACY_OS_CONFIG_SCHEMA_VERSION}, found {schema}"
+            )));
+        }
+        if table
+            .get("modules")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|modules| {
+                modules.contains_key("sources") || modules.contains_key("policy")
+            })
+        {
+            return Err(Error::InvalidConfig(
+                "schema 1 cannot declare modules.sources or modules.policy".into(),
+            ));
+        }
+        table.insert(
+            "schema".into(),
+            toml::Value::Integer(i64::from(SCHEMA_VERSION)),
+        );
+        let config: Self = value.try_into().map_err(|source| Error::Toml {
             path: path.to_path_buf(),
             source,
         })?;
@@ -127,6 +198,26 @@ impl OsConfig {
             self.modules.features.len(),
             MAX_MODULES,
         )?;
+        validate_count(
+            "module source declarations",
+            self.modules.sources.len(),
+            MAX_MODULES,
+        )?;
+        let mut declared_sources = Vec::new();
+        for (module, source) in &self.modules.sources {
+            validate_module_name(module)?;
+            let identity = parse_module_source(module, source)?;
+            if let Some((_, previous, previous_source)) = declared_sources
+                .iter()
+                .find(|(declared, _, _)| declared == &identity)
+            {
+                return Err(Error::InvalidConfig(format!(
+                    "modules `{previous}` and `{module}` declare the same source identity (`{previous_source}` and `{source}`)"
+                )));
+            }
+            declared_sources.push((identity, module, source));
+        }
+        self.modules.policy.validate()?;
         for (module, features) in &self.modules.features {
             validate_module_name(module)?;
             validate_count(
@@ -313,6 +404,10 @@ pub struct ModuleSelection {
     #[serde(default = "default_modules")]
     pub enabled: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, String>,
+    #[serde(default)]
+    pub policy: ModuleSourcePolicy,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub config: BTreeMap<String, toml::Value>,
@@ -322,9 +417,107 @@ impl Default for ModuleSelection {
     fn default() -> Self {
         Self {
             enabled: default_modules(),
+            sources: BTreeMap::new(),
+            policy: ModuleSourcePolicy::default(),
             features: BTreeMap::new(),
             config: BTreeMap::new(),
         }
+    }
+}
+
+/// Security and resource policy for external module sources.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each switch independently gates a user-visible source capability"
+)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleSourcePolicy {
+    #[serde(default = "default_true")]
+    pub allow_network: bool,
+    #[serde(default)]
+    pub allow_local_git: bool,
+    #[serde(default)]
+    pub allow_dirty_paths: bool,
+    #[serde(default)]
+    pub allow_unlocked_builds: bool,
+    #[serde(default)]
+    pub allow_build_scripts: bool,
+    #[serde(default)]
+    pub allow_proc_macros: bool,
+    #[serde(default)]
+    pub allow_native_dependencies: bool,
+    #[serde(default)]
+    pub allow_generated_code: bool,
+    #[serde(default)]
+    pub allow_unsafe_code: bool,
+    #[serde(default, deserialize_with = "deserialize_unique_strings")]
+    pub allowed_licenses: BTreeSet<String>,
+    #[serde(default, deserialize_with = "deserialize_unique_strings")]
+    pub denied_licenses: BTreeSet<String>,
+    #[serde(default = "default_max_source_bytes")]
+    pub max_source_bytes: u64,
+    #[serde(default = "default_max_source_files")]
+    pub max_source_files: usize,
+}
+
+impl Default for ModuleSourcePolicy {
+    fn default() -> Self {
+        Self {
+            allow_network: true,
+            allow_local_git: false,
+            allow_dirty_paths: false,
+            allow_unlocked_builds: false,
+            allow_build_scripts: false,
+            allow_proc_macros: false,
+            allow_native_dependencies: false,
+            allow_generated_code: false,
+            allow_unsafe_code: false,
+            allowed_licenses: BTreeSet::new(),
+            denied_licenses: BTreeSet::new(),
+            max_source_bytes: DEFAULT_MAX_SOURCE_BYTES,
+            max_source_files: DEFAULT_MAX_SOURCE_FILES,
+        }
+    }
+}
+
+impl ModuleSourcePolicy {
+    /// Validates policy limits and license-set invariants.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unsafe limits or contradictory license rules.
+    pub fn validate(&self) -> Result<()> {
+        if self.max_source_bytes == 0 || self.max_source_bytes > 1024 * 1024 * 1024 {
+            return Err(Error::InvalidConfig(
+                "modules.policy.max_source_bytes must be between 1 byte and 1 GiB".into(),
+            ));
+        }
+        if self.max_source_files == 0 || self.max_source_files > 100_000 {
+            return Err(Error::InvalidConfig(
+                "modules.policy.max_source_files must be between 1 and 100000".into(),
+            ));
+        }
+        for license in self.allowed_licenses.iter().chain(&self.denied_licenses) {
+            if license.trim() != license {
+                return Err(Error::InvalidConfig(format!(
+                    "module policy license `{license}` must not contain surrounding whitespace"
+                )));
+            }
+            validate_license(license).map_err(|message| {
+                Error::InvalidConfig(message.replace("package.license", "module policy license"))
+            })?;
+        }
+        if let Some(license) = self
+            .allowed_licenses
+            .intersection(&self.denied_licenses)
+            .next()
+        {
+            return Err(Error::InvalidConfig(format!(
+                "module license `{license}` cannot be both allowed and denied"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -529,6 +722,48 @@ fn validate_unique(field: &str, values: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn parse_module_source(module: &str, source: &str) -> Result<InstallSource> {
+    validate_text(
+        &format!("source for module `{module}`"),
+        source,
+        1,
+        MAX_SOURCE_SPEC_BYTES,
+        false,
+    )?;
+    if source.trim() != source {
+        return Err(Error::InvalidConfig(format!(
+            "source for module `{module}` must not contain surrounding whitespace"
+        )));
+    }
+    let parsed = parse_install_source(source).map_err(|message| {
+        Error::InvalidConfig(format!("invalid source for module `{module}`: {message}"))
+    })?;
+    match parsed {
+        InstallSource::BuiltIn(_) => Err(Error::InvalidConfig(format!(
+            "source for module `{module}` must be an external path or Git source"
+        ))),
+        InstallSource::Path(_) | InstallSource::Git(_) => Ok(parsed),
+    }
+}
+
+fn deserialize_unique_strings<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeSet<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let values = Vec::<String>::deserialize(deserializer)?;
+    let mut unique = BTreeSet::new();
+    for value in values {
+        if !unique.insert(value.clone()) {
+            return Err(<D::Error as serde::de::Error>::custom(format!(
+                "duplicate value `{value}`"
+            )));
+        }
+    }
+    Ok(unique)
+}
+
 fn validate_executable_name(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 128
@@ -569,6 +804,14 @@ fn default_command() -> String {
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_max_source_bytes() -> u64 {
+    DEFAULT_MAX_SOURCE_BYTES
+}
+
+const fn default_max_source_files() -> usize {
+    DEFAULT_MAX_SOURCE_FILES
 }
 
 const fn default_heap_initial() -> u64 {
