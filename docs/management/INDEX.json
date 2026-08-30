@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "management_index",
+  "project": {
+    "id": "custom-os",
+    "root": "."
+  },
+  "documents": [
+    "docs/management/agent-instructions.json",
+    "docs/management/ARCHITECTURE.json",
+    "docs/management/AUTOMATION.json"
+  ],
+  "humanDocumentation": [
+    "README.md",
+    "docs/PRODUCT.md",
+    "docs/QUICKSTART.md",
+    "docs/ARCHITECTURE.md",
+    "docs/BOOT_FLOW.md",
+    "docs/BUILD_SYSTEM.md",
+    "docs/CONFIGURATION.md",
+    "docs/MODULE_SYSTEM.md",
+    "docs/WRITING_A_MODULE.md",
+    "docs/PROFILES.md",
+    "docs/SHELL.md",
+    "docs/AGENTIC_RUNTIME.md",
+    "docs/CAPABILITIES.md",
+    "docs/TESTING.md",
+    "docs/SECURITY_MODEL.md",
+    "docs/UNSAFE_INVENTORY.md",
+    "docs/TROUBLESHOOTING.md",
+    "docs/ROADMAP.md",
+    "docs/RELEASING.md"
+  ],
+  "validation": [
+    "python3 scripts/validate-management.py",
+    "python3 scripts/check-doc-links.py"
+  ]
+}

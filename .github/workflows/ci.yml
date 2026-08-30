@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  host:
+    name: Host checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: >-
+          rustup toolchain install nightly-2026-07-20 --profile minimal
+          --component clippy,llvm-tools-preview,rust-src,rustfmt
+          --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Validate management metadata
+        run: python3 scripts/validate-management.py
+      - name: Check documentation links
+        run: python3 scripts/check-doc-links.py
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint host and test targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Lint full kernel feature composition
+        run: >-
+          cargo clippy -p custom-os-kernel-core --all-features
+          --target x86_64-unknown-none -- -D warnings
+      - name: Run host tests
+        run: cargo test --workspace --all-targets
+      - name: Validate every example graph
+        run: scripts/check-examples.sh --graph
+
+  example-builds:
+    name: Build ${{ matrix.profile }} image
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [minimal, developer, agentic]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: >-
+          rustup toolchain install nightly-2026-07-20 --profile minimal
+          --component llvm-tools-preview,rust-src
+          --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Build kernel and UEFI image
+        run: >-
+          cargo run --locked -p custom-os-cli --
+          --project examples/${{ matrix.profile }} build
+      - name: Upload build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.profile }}-build
+          path: |
+            examples/${{ matrix.profile }}/.custom-os/artifacts/
+            examples/${{ matrix.profile }}/.custom-os/artifact-manifest.json
+            examples/${{ matrix.profile }}/.custom-os/module-registry.json
+            examples/${{ matrix.profile }}/.custom-os/active-config.toml
+          if-no-files-found: error
+          include-hidden-files: true
+
+  qemu-smoke:
+    name: QEMU smoke ${{ matrix.profile }}
+    needs: [host, example-builds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [minimal, developer, agentic]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Install pinned Rust toolchain
+        run: >-
+          rustup toolchain install nightly-2026-07-20 --profile minimal
+          --component llvm-tools-preview,rust-src
+          --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Require serial markers and guest success exit
+        env:
+          CUSTOM_OS_REQUIRE_QEMU: 1
+        run: >-
+          cargo run --locked -p custom-os-cli --
+          --project examples/${{ matrix.profile }} test

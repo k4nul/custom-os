@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "project_architecture",
+  "projectId": "custom-os",
+  "composition": "compile-time-static-registry",
+  "target": "x86_64-unknown-none",
+  "bootMode": "uefi",
+  "configuration": "custom-os.toml",
+  "kernelEntry": "kernel/src/main.rs",
+  "boundaries": [
+    {
+      "id": "host",
+      "paths": ["crates/custom-os-cli", "crates/os-config", "crates/image-builder", "xtask"],
+      "role": "validated generation, build, image, and QEMU orchestration"
+    },
+    {
+      "id": "kernel",
+      "paths": ["crates/kernel-core", "crates/module-api", "modules"],
+      "role": "no_std static kernel runtime and modules"
+    },
+    {
+      "id": "delivery",
+      "paths": ["profiles", "templates", "examples", "docs"],
+      "role": "reusable configurations, starter assets, examples, and contracts"
+    }
+  ],
+  "moduleReferences": [
+    "serial",
+    "console",
+    "logger",
+    "memory",
+    "interrupts",
+    "timer",
+    "keyboard",
+    "ramfs",
+    "shell",
+    "diagnostics",
+    "agent-runtime",
+    "consent",
+    "audit"
+  ],
+  "flows": {
+    "build": ["configuration", "profile-merge", "graph-validation", "registry-generation", "kernel-build", "uefi-image", "artifact-manifest"],
+    "boot": ["firmware", "bootloader", "kernel-entry", "serial", "memory", "interrupts", "module-init", "shell-or-runtime"]
+  }
+}

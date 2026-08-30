@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Install pinned Rust toolchain
+        run: >-
+          rustup toolchain install nightly-2026-07-20 --profile minimal
+          --component clippy,llvm-tools-preview,rust-src,rustfmt
+          --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Validate source and metadata
+        run: scripts/validate.sh
+      - name: Require all QEMU smoke tests
+        run: scripts/check-examples.sh --boot
+      - name: Package verified artifacts
+        run: |
+          mkdir -p release
+          for profile in minimal developer agentic; do
+            tar -C "examples/$profile" \
+              -czf "release/custom-os-${profile}-${GITHUB_REF_NAME}.tar.gz" \
+              .custom-os/artifacts \
+              .custom-os/artifact-manifest.json \
+              .custom-os/module-registry.json \
+              .custom-os/active-config.toml
+          done
+          cd release
+          sha256sum *.tar.gz > SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --generate-notes
+          fi

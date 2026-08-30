@@ -1,0 +1,39 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "automation_contract",
+  "projectId": "custom-os",
+  "lifecycle": {
+    "status": "development",
+    "completionPolicy": "No percentage or declared status proves completion; all required executable gates must pass for the release commit."
+  },
+  "generatedPaths": [".custom-os/", "target/"],
+  "localOnlyPaths": [".codex/", ".custom-os/", "target/", ".qemu/"],
+  "gates": [
+    {
+      "id": "metadata",
+      "command": "python3 scripts/validate-management.py",
+      "proves": "JSON schema basics, unique IDs, existing references, and known module references"
+    },
+    {
+      "id": "documentation-links",
+      "command": "python3 scripts/check-doc-links.py",
+      "proves": "repository-local Markdown link targets exist"
+    },
+    {
+      "id": "host",
+      "command": "cargo test --workspace --all-targets",
+      "proves": "host-executable unit and integration behavior"
+    },
+    {
+      "id": "examples",
+      "command": "scripts/check-examples.sh --build",
+      "proves": "all example configurations resolve and produce kernel/images"
+    },
+    {
+      "id": "boot",
+      "command": "scripts/check-examples.sh --boot",
+      "proves": "all example QEMU serial markers and success exits"
+    }
+  ],
+  "releaseRule": "A release requires every gate; host-only success must not be reported as boot success."
+}

@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "agent_instructions",
+  "project": {
+    "id": "custom-os",
+    "type": "rust.modular-research-os",
+    "status": "development",
+    "publicRepository": true
+  },
+  "scope": {
+    "owns": ["crates/", "modules/", "profiles/", "templates/", "examples/", "docs/", "scripts/"],
+    "excludes": [".codex/", ".custom-os/", ".qemu/", "target/", "**/target/"]
+  },
+  "editPolicy": {
+    "composition": "compile-time only",
+    "unsafeBoundary": "boot and hardware code only, with adjacent safety rationale and inventory update",
+    "generatedFiles": "do not hand-edit or commit .custom-os outputs",
+    "crossRepositoryEdits": "require explicit user instruction"
+  },
+  "validation": {
+    "requiredWhenCodeChanges": [
+      "cargo fmt --all -- --check",
+      "cargo clippy --workspace --all-targets -- -D warnings",
+      "cargo test --workspace --all-targets"
+    ],
+    "requiredWhenConfigurationChanges": [
+      "scripts/check-examples.sh --graph",
+      "scripts/check-examples.sh --build"
+    ],
+    "requiredWhenDocsOrManagementChanges": [
+      "python3 scripts/validate-management.py",
+      "python3 scripts/check-doc-links.py"
+    ],
+    "releaseOnly": ["scripts/check-examples.sh --boot"]
+  },
+  "strictEvidence": {
+    "declarationsAreNotProof": true,
+    "fileExistenceIsNotBootProof": true,
+    "qemuBootRequires": ["configured serial markers", "timeout enforcement", "expected debug-exit result"],
+    "missingQemuStatus": "OPTIONAL_MISSING_OR_BLOCKED"
+  }
+}
