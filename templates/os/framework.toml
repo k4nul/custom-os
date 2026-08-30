@@ -1,0 +1,7 @@
+schema = 1
+version = "{{FRAMEWORK_VERSION}}"
+source = "path"
+path = "{{FRAMEWORK_ROOT}}"
+git = "https://github.com/k4nul/custom-os"
+revision = "{{FRAMEWORK_REVISION}}"
+

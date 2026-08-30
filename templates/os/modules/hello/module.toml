@@ -1,0 +1,22 @@
+schema_version = 1
+
+[module]
+name = "hello"
+version = "0.1.0"
+description = "Example user-defined shell command."
+kind = "shell-command"
+phase = "user-interface-ready"
+crate_path = "."
+dependencies = ["shell"]
+optional_dependencies = []
+provides = []
+requires = ["shell.commands"]
+shell_commands = ["hello"]
+
+[implementation]
+crate = "custom_os_user_module_hello"
+package = "{{PROJECT_NAME}}-module-hello"
+registration = "REGISTRATION"
+no_std = true
+unsafe_allowed = false
+

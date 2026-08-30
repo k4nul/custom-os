@@ -1,0 +1,58 @@
+schema = 1
+
+[os]
+name = "{{DISPLAY_NAME}}"
+version = "0.1.0"
+vendor = "{{VENDOR}}"
+description = "A generated modular research operating system."
+
+[target]
+architecture = "x86_64"
+boot = "uefi"
+
+[profile]
+name = "developer"
+
+[modules]
+enabled = ["serial", "logger", "memory", "console", "hello"]
+
+[modules.config]
+
+[kernel]
+features = []
+
+[shell]
+banner = "{{DISPLAY_NAME}}"
+prompt = "{{PROJECT_NAME}}> "
+default_command = "help"
+
+[logging]
+level = "info"
+serial = true
+console = true
+
+[memory]
+heap_initial_kib = 1024
+heap_max_kib = 16384
+stack_kib = 64
+
+[tests]
+run_boot = true
+boot_timeout_seconds = 30
+expected_serial = [
+  "CUSTOM-OS BOOT OK",
+  "CUSTOM-OS SHELL READY",
+  "hello from {{DISPLAY_NAME}}",
+]
+require_shell_ready = true
+smoke_commands = ["hello"]
+exit_after_smoke = false
+
+[qemu]
+binary = "qemu-system-x86_64"
+machine = "q35"
+accelerator = "auto"
+memory_mib = 128
+cpus = 1
+headless = true
+extra_args = []

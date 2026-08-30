@@ -1,0 +1,126 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "custom-os",
+    version,
+    about = "Build bootable research operating systems from profiles and modules"
+)]
+pub struct Cli {
+    /// OS project directory. Defaults to the current directory.
+    #[arg(long, global = true, default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create a standalone OS project from the starter template.
+    New(NewArgs),
+    /// Inspect host tools, project configuration, and generated state.
+    Doctor,
+    /// List or select configuration profiles.
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+    /// List, add, remove, or scaffold modules.
+    Module {
+        #[command(subcommand)]
+        command: ModuleCommand,
+    },
+    /// Print the resolved dependency and initialization graph.
+    Graph(GraphArgs),
+    /// Validate configuration and create a kernel plus UEFI boot image.
+    Build(BuildArgs),
+    /// Boot the current image in QEMU, building it first when needed.
+    Run(RunArgs),
+    /// Run host, configuration, kernel, and QEMU smoke tests.
+    Test(TestArgs),
+    /// Safely remove generated project artifacts.
+    Clean,
+    /// Explain why a module is active.
+    Explain { module: String },
+    /// Generate Markdown documentation for the active configuration.
+    Docs(DocsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct NewArgs {
+    /// Lowercase project directory name.
+    pub name: String,
+    /// Human-readable OS name. Derived from the project name by default.
+    #[arg(long)]
+    pub display_name: Option<String>,
+    /// OS vendor recorded in configuration and artifacts.
+    #[arg(long, default_value = "custom-os-user")]
+    pub vendor: String,
+    /// Parent directory in which the project directory is created.
+    #[arg(long)]
+    pub destination: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProfileCommand {
+    List,
+    Use { profile: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModuleCommand {
+    List,
+    Add { module: String },
+    Remove { module: String },
+    New { name: String },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum GraphFormat {
+    Text,
+    Json,
+    Dot,
+}
+
+#[derive(Debug, Args)]
+pub struct GraphArgs {
+    #[arg(long, value_enum, default_value_t = GraphFormat::Text)]
+    pub format: GraphFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct BuildArgs {
+    /// Build the kernel with debug optimization settings.
+    #[arg(long)]
+    pub debug: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Reuse the last verified image instead of building first.
+    #[arg(long)]
+    pub no_build: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct TestArgs {
+    /// Skip the QEMU boot smoke test.
+    #[arg(long)]
+    pub host_only: bool,
+    /// Run only the generated-image QEMU smoke test.
+    #[arg(long, conflicts_with = "host_only")]
+    pub boot_only: bool,
+    /// Fail instead of reporting `OPTIONAL_MISSING` when QEMU or OVMF is absent.
+    #[arg(long)]
+    pub require_qemu: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DocsArgs {
+    /// Output Markdown path relative to the project root.
+    #[arg(long, default_value = "docs/CONFIGURATION.generated.md")]
+    pub output: PathBuf,
+}

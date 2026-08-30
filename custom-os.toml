@@ -1,0 +1,54 @@
+schema = 1
+
+[os]
+name = "CustomOS"
+version = "0.1.0"
+vendor = "custom-os"
+description = "Reference developer configuration for the custom-os framework."
+
+[target]
+architecture = "x86_64"
+boot = "uefi"
+
+[profile]
+name = "developer"
+
+[modules]
+enabled = ["serial", "logger", "memory", "console"]
+
+[modules.config]
+
+[kernel]
+features = []
+
+[shell]
+banner = "custom-os developer profile"
+prompt = "custom-os> "
+default_command = "help"
+
+[logging]
+level = "info"
+serial = true
+console = true
+
+[memory]
+heap_initial_kib = 1024
+heap_max_kib = 16384
+stack_kib = 64
+
+[tests]
+run_boot = true
+boot_timeout_seconds = 30
+expected_serial = ["CUSTOM-OS BOOT OK", "PROFILE: developer", "CUSTOM-OS SHELL READY"]
+require_shell_ready = true
+smoke_commands = ["write /smoke.txt framework-ready", "cat /smoke.txt", "diagnostics"]
+exit_after_smoke = false
+
+[qemu]
+binary = "qemu-system-x86_64"
+machine = "q35"
+accelerator = "auto"
+memory_mib = 128
+cpus = 1
+headless = true
+extra_args = []

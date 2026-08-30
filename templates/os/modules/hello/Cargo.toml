@@ -1,0 +1,12 @@
+[package]
+name = "{{PROJECT_NAME}}-module-hello"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "custom_os_user_module_hello"
+path = "src/lib.rs"
+
+[dependencies]
+custom-os-module-api = { path = "../../.custom-os/framework/crates/module-api" }

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "project_architecture",
+  "projectId": "{{PROJECT_NAME}}",
+  "composition": "compile-time",
+  "configuration": "custom-os.toml",
+  "kernelEntry": "kernel/src/main.rs",
+  "moduleRoot": "modules/"
+}
+

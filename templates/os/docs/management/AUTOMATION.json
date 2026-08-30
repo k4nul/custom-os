@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "automation_contract",
+  "projectId": "{{PROJECT_NAME}}",
+  "generatedDirectory": ".custom-os/",
+  "localOnlyPaths": [".codex/", ".custom-os/", "target/"],
+  "completionEvidence": ["host-tests", "kernel-build", "qemu-serial-smoke"]
+}
+

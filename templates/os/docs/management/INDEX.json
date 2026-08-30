@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "management_index",
+  "projectId": "{{PROJECT_NAME}}",
+  "documents": [
+    "docs/management/agent-instructions.json",
+    "docs/management/ARCHITECTURE.json",
+    "docs/management/AUTOMATION.json"
+  ]
+}
+

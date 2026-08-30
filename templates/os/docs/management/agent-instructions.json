@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "kind": "agent_instructions",
+  "project": {
+    "id": "{{PROJECT_NAME}}",
+    "type": "rust.modular-os",
+    "status": "development"
+  },
+  "scope": {
+    "owns": ["custom-os.toml", "kernel/", "modules/", "docs/"],
+    "excludes": [".custom-os/", ".codex/", "target/"]
+  },
+  "validation": {
+    "required": [
+      "custom-os graph",
+      "custom-os build",
+      "custom-os test"
+    ]
+  }
+}
+

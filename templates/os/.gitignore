@@ -1,0 +1,6 @@
+/target/
+**/target/
+.custom-os/
+.codex/
+*.log
+

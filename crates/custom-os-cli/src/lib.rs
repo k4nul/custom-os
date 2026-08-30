@@ -1,46 +1,29 @@
+mod cli;
+mod commands;
+mod project;
+
 use std::ffi::OsString;
+
+use clap::Parser;
+
+pub use cli::Cli;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Runs the command-line interface with arguments that exclude the executable name.
+/// Parses and runs the command-line interface with arguments that exclude the
+/// executable name.
 ///
 /// # Errors
 ///
-/// Returns an error when the first argument is not a supported command or option.
-pub fn run_from<I>(args: I) -> Result<(), String>
+/// Returns an error when argument parsing or the selected command fails.
+pub fn run_from<I>(arguments: I) -> Result<(), String>
 where
     I: IntoIterator<Item = OsString>,
 {
-    let mut args = args.into_iter();
-    match args.next().as_deref() {
-        None => {
-            print_help();
-            Ok(())
-        }
-        Some(value) if value == "--help" || value == "-h" => {
-            print_help();
-            Ok(())
-        }
-        Some(value) if value == "--version" || value == "-V" => {
-            println!("custom-os {VERSION}");
-            Ok(())
-        }
-        Some(value) => Err(format!(
-            "unknown command: {}; run `custom-os --help`",
-            value.to_string_lossy()
-        )),
-    }
-}
-
-fn print_help() {
-    println!("custom-os {VERSION}");
-    println!("A modular framework for building bootable research operating systems.");
-    println!();
-    println!("Usage: custom-os [OPTIONS] <COMMAND>");
-    println!();
-    println!("Options:");
-    println!("  -h, --help       Print help");
-    println!("  -V, --version    Print version");
+    let mut command_line = vec![OsString::from("custom-os")];
+    command_line.extend(arguments);
+    let cli = Cli::try_parse_from(command_line).map_err(|error| error.to_string())?;
+    commands::execute(cli)
 }
 
 #[cfg(test)]
@@ -50,6 +33,13 @@ mod tests {
     #[test]
     fn rejects_unknown_commands() {
         let result = run_from([OsString::from("unknown")]);
-        assert!(result.unwrap_err().contains("unknown command"));
+        assert!(result.unwrap_err().contains("unrecognized subcommand"));
+    }
+
+    #[test]
+    fn accepts_version_flag() {
+        let cli = Cli::try_parse_from(["custom-os", "--version"]);
+        let error = cli.unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
     }
 }

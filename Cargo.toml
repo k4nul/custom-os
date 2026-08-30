@@ -1,6 +1,23 @@
 [workspace]
 members = [
   "crates/custom-os-cli",
+  "crates/image-builder",
+  "crates/kernel-core",
+  "crates/module-api",
+  "crates/os-config",
+  "modules/audit",
+  "modules/agent-runtime",
+  "modules/console",
+  "modules/consent",
+  "modules/diagnostics",
+  "modules/interrupts",
+  "modules/keyboard",
+  "modules/logger",
+  "modules/memory",
+  "modules/ramfs",
+  "modules/serial",
+  "modules/shell",
+  "modules/timer",
   "xtask",
 ]
 default-members = [
@@ -22,4 +39,3 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 all = "warn"
 pedantic = "warn"
-
