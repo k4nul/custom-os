@@ -4,6 +4,7 @@ members = [
   "crates/image-builder",
   "crates/kernel-core",
   "crates/module-api",
+  "crates/module-sdk",
   "crates/os-config",
   "modules/audit",
   "modules/agent-runtime",

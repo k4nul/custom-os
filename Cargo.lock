@@ -355,6 +355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "custom-os-module-sdk"
+version = "0.2.0"
+dependencies = [
+ "custom-os-module-api",
+]
+
+[[package]]
 name = "custom-os-module-serial"
 version = "0.1.0"
 dependencies = [
