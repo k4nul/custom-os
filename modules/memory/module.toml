@@ -1,0 +1,27 @@
+schema_version = 1
+
+[module]
+name = "memory"
+version = "0.1.0"
+description = "Fixed bounded kernel heap and allocation statistics"
+kind = "kernel-service"
+phase = "memory-ready"
+crate_path = "modules/memory"
+dependencies = []
+optional_dependencies = ["logger"]
+provides = ["memory.allocate", "memory.stats"]
+requires = []
+shell_commands = ["memory"]
+
+[implementation]
+crate = "custom-os-module-memory"
+package = "custom-os-module-memory"
+registration = "memory_module::REGISTRATION"
+no_std = true
+unsafe_allowed = true
+
+[config_schema.heap_bytes]
+type = "integer"
+minimum = 65536
+required = false
+description = "Bytes allocated for the fixed kernel heap"

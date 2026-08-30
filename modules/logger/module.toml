@@ -1,0 +1,27 @@
+schema_version = 1
+
+[module]
+name = "logger"
+version = "0.1.0"
+description = "Level-filtered kernel logger with tick, module, serial, and console fields"
+kind = "kernel-service"
+phase = "early-boot"
+crate_path = "modules/logger"
+dependencies = ["serial"]
+optional_dependencies = ["console"]
+provides = ["log.write"]
+requires = ["serial.output"]
+shell_commands = []
+
+[implementation]
+crate = "custom-os-module-logger"
+package = "custom-os-module-logger"
+registration = "logger_module::REGISTRATION"
+no_std = true
+unsafe_allowed = false
+
+[config_schema.level]
+type = "string"
+enum = ["off", "error", "warn", "info", "debug", "trace"]
+required = false
+description = "Maximum emitted verbosity"

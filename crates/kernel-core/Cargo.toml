@@ -1,0 +1,33 @@
+[package]
+name = "custom-os-kernel-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "custom_os_kernel_core"
+path = "src/lib.rs"
+
+[features]
+default = []
+interrupts = ["dep:interrupts-module"]
+keyboard = ["dep:keyboard-module", "interrupts"]
+shell = ["dep:shell-module", "keyboard"]
+timer = ["dep:timer-module", "interrupts"]
+
+[dependencies]
+bootloader_api = "=0.11.17"
+console-module = { package = "custom-os-module-console", path = "../../modules/console" }
+interrupts-module = { package = "custom-os-module-interrupts", path = "../../modules/interrupts", optional = true }
+keyboard-module = { package = "custom-os-module-keyboard", path = "../../modules/keyboard", optional = true }
+logger-module = { package = "custom-os-module-logger", path = "../../modules/logger" }
+memory-module = { package = "custom-os-module-memory", path = "../../modules/memory" }
+module-api = { package = "custom-os-module-api", path = "../module-api" }
+serial-module = { package = "custom-os-module-serial", path = "../../modules/serial" }
+shell-module = { package = "custom-os-module-shell", path = "../../modules/shell", optional = true }
+timer-module = { package = "custom-os-module-timer", path = "../../modules/timer", optional = true }
+
+[lints]
+workspace = true

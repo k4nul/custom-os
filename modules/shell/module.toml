@@ -1,0 +1,26 @@
+schema_version = 1
+
+[module]
+name = "shell"
+version = "0.1.0"
+description = "Interactive bounded line editor, tokenizer, scripts, and modular command registry"
+kind = "kernel-service"
+phase = "user-interface-ready"
+crate_path = "modules/shell"
+dependencies = ["console", "keyboard"]
+optional_dependencies = []
+provides = ["shell.commands"]
+requires = ["console.output", "input.keyboard"]
+shell_commands = ["help", "clear", "echo", "version", "modules", "shutdown"]
+
+[implementation]
+crate = "custom-os-module-shell"
+package = "custom-os-module-shell"
+registration = "shell_module::REGISTRATION"
+no_std = true
+unsafe_allowed = false
+
+[config_schema.prompt]
+type = "string"
+description = "Interactive prompt, limited to 64 bytes"
+required = false

@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "ramfs"
+version = "0.1.0"
+description = "Bounded in-memory filesystem with safe normalized paths"
+kind = "file-system"
+phase = "filesystem-ready"
+crate_path = "modules/ramfs"
+dependencies = []
+optional_dependencies = []
+provides = ["filesystem.read", "filesystem.write"]
+requires = ["memory.allocate"]
+shell_commands = ["ls", "cat", "write"]
+
+[implementation]
+crate = "custom-os-module-ramfs"
+package = "custom-os-module-ramfs"
+registration = "ramfs_module::REGISTRATION"
+no_std = true
+unsafe_allowed = false

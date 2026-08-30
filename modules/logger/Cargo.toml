@@ -1,0 +1,19 @@
+[package]
+name = "custom-os-module-logger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "logger_module"
+path = "src/lib.rs"
+
+[dependencies]
+custom-os-console = { package = "custom-os-module-console", path = "../console" }
+custom-os-serial = { package = "custom-os-module-serial", path = "../serial" }
+module-api = { package = "custom-os-module-api", path = "../../crates/module-api" }
+
+[lints]
+workspace = true

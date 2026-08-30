@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "console"
+version = "0.1.0"
+description = "Framebuffer-backed text console with scrolling and clear support"
+kind = "driver"
+phase = "early-boot"
+crate_path = "modules/console"
+dependencies = []
+optional_dependencies = ["serial"]
+provides = ["console.output"]
+requires = []
+shell_commands = []
+
+[implementation]
+crate = "custom-os-module-console"
+package = "custom-os-module-console"
+registration = "console_module::REGISTRATION"
+no_std = true
+unsafe_allowed = true

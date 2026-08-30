@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "diagnostics"
+version = "0.1.0"
+description = "Runtime module, initialization, memory, timer, and build diagnostics"
+kind = "diagnostics"
+phase = "runtime-ready"
+crate_path = "modules/diagnostics"
+dependencies = ["memory", "timer"]
+optional_dependencies = []
+provides = ["diagnostics.report"]
+requires = ["memory.allocate", "timer.ticks"]
+shell_commands = ["diagnostics"]
+
+[implementation]
+crate = "custom-os-module-diagnostics"
+package = "custom-os-module-diagnostics"
+registration = "diagnostics_module::REGISTRATION"
+no_std = true
+unsafe_allowed = false

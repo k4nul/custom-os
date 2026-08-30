@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "interrupts"
+version = "0.1.0"
+description = "x86_64 exception IDT and remapped 8259 PIC interrupt dispatch"
+kind = "kernel-service"
+phase = "interrupts-ready"
+crate_path = "modules/interrupts"
+dependencies = ["logger"]
+optional_dependencies = []
+provides = ["interrupts.dispatch"]
+requires = ["log.write"]
+shell_commands = []
+
+[implementation]
+crate = "custom-os-module-interrupts"
+package = "custom-os-module-interrupts"
+registration = "interrupts_module::REGISTRATION"
+no_std = true
+unsafe_allowed = true

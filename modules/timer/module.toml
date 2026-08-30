@@ -1,0 +1,28 @@
+schema_version = 1
+
+[module]
+name = "timer"
+version = "0.1.0"
+description = "Programmable interval timer ticks, uptime, and fixed listener callbacks"
+kind = "driver"
+phase = "device-ready"
+crate_path = "modules/timer"
+dependencies = ["interrupts", "logger"]
+optional_dependencies = []
+provides = ["timer.ticks", "timer.uptime"]
+requires = ["interrupts.dispatch", "log.write"]
+shell_commands = ["uptime"]
+
+[implementation]
+crate = "custom-os-module-timer"
+package = "custom-os-module-timer"
+registration = "timer_module::REGISTRATION"
+no_std = true
+unsafe_allowed = true
+
+[config_schema.frequency_hz]
+type = "integer"
+minimum = 19
+maximum = 1193182
+required = false
+description = "Requested legacy PIT interrupt frequency"

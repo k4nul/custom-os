@@ -1,0 +1,28 @@
+schema_version = 1
+
+[module]
+name = "keyboard"
+version = "0.1.0"
+description = "PS/2 set-1 keyboard decoding with a bounded interrupt-safe queue"
+kind = "driver"
+phase = "device-ready"
+crate_path = "modules/keyboard"
+dependencies = ["interrupts"]
+optional_dependencies = []
+provides = ["input.keyboard"]
+requires = ["interrupts.dispatch"]
+shell_commands = []
+
+[implementation]
+crate = "custom-os-module-keyboard"
+package = "custom-os-module-keyboard"
+registration = "keyboard_module::REGISTRATION"
+no_std = true
+unsafe_allowed = true
+
+[config_schema.queue_capacity]
+type = "integer"
+description = "Compile-time scancode queue capacity"
+required = false
+minimum = 16
+maximum = 4096

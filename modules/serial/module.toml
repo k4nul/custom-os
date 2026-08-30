@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "serial"
+version = "0.1.0"
+description = "COM1 serial output for boot diagnostics, logs, and panic reporting"
+kind = "driver"
+phase = "early-boot"
+crate_path = "modules/serial"
+dependencies = []
+optional_dependencies = []
+provides = ["serial.output"]
+requires = []
+shell_commands = []
+
+[implementation]
+crate = "custom-os-module-serial"
+package = "custom-os-module-serial"
+registration = "serial_module::REGISTRATION"
+no_std = true
+unsafe_allowed = true

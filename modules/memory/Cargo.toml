@@ -1,0 +1,18 @@
+[package]
+name = "custom-os-module-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "memory_module"
+path = "src/lib.rs"
+
+[dependencies]
+linked_list_allocator = "0.10.6"
+module-api = { package = "custom-os-module-api", path = "../../crates/module-api" }
+
+[lints]
+workspace = true
