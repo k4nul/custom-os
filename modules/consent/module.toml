@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "consent"
+version = "0.1.0"
+description = "Explicit immutable approval or denial decisions for runtime plans"
+kind = "security"
+phase = "runtime-ready"
+crate_path = "modules/consent"
+dependencies = ["audit"]
+optional_dependencies = []
+provides = ["agent.consent"]
+requires = ["audit.append"]
+shell_commands = ["consent"]
+
+[implementation]
+crate = "custom-os-module-consent"
+package = "custom-os-module-consent"
+registration = "consent_module::REGISTRATION"
+no_std = true
+unsafe_allowed = false

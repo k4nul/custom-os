@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "audit"
+version = "0.1.0"
+description = "Bounded, monotonically ordered in-memory audit log"
+kind = "security"
+phase = "runtime-ready"
+crate_path = "modules/audit"
+dependencies = ["timer"]
+optional_dependencies = []
+provides = ["audit.append"]
+requires = ["timer.ticks"]
+shell_commands = ["audit"]
+
+[implementation]
+crate = "custom-os-module-audit"
+package = "custom-os-module-audit"
+registration = "audit_module::REGISTRATION"
+no_std = true
+unsafe_allowed = false

@@ -1,0 +1,21 @@
+schema_version = 1
+
+[module]
+name = "agent-runtime"
+version = "0.1.0"
+description = "Deterministic consent-bound RAMFS runtime with fail-closed execution auditing"
+kind = "runtime"
+phase = "runtime-ready"
+crate_path = "modules/agent-runtime"
+dependencies = ["ramfs", "consent", "audit"]
+optional_dependencies = []
+provides = ["agent.intent"]
+requires = ["filesystem.write", "agent.consent", "audit.append"]
+shell_commands = ["intent", "plan", "execute"]
+
+[implementation]
+crate = "custom-os-module-agent-runtime"
+package = "custom-os-module-agent-runtime"
+registration = "agent_runtime_module::REGISTRATION"
+no_std = true
+unsafe_allowed = false

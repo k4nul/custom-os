@@ -1,0 +1,19 @@
+[package]
+name = "custom-os-module-consent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "consent_module"
+path = "src/lib.rs"
+
+[dependencies]
+audit-module = { package = "custom-os-module-audit", path = "../audit" }
+module-api = { package = "custom-os-module-api", path = "../../crates/module-api" }
+spin = { version = "0.12.3", default-features = false, features = ["mutex", "spin_mutex"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "custom-os-module-agent-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "agent_runtime_module"
+path = "src/lib.rs"
+
+[dependencies]
+audit-module = { package = "custom-os-module-audit", path = "../audit" }
+consent-module = { package = "custom-os-module-consent", path = "../consent" }
+module-api = { package = "custom-os-module-api", path = "../../crates/module-api" }
+ramfs-module = { package = "custom-os-module-ramfs", path = "../ramfs" }
+spin = { version = "0.12.3", default-features = false, features = ["mutex", "spin_mutex"] }
+
+[dev-dependencies]
+shell-module = { package = "custom-os-module-shell", path = "../shell" }
+
+[lints]
+workspace = true
