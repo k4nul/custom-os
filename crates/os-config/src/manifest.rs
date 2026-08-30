@@ -624,10 +624,40 @@ impl ModuleCatalog {
         I: IntoIterator<Item = P>,
         P: AsRef<Path>,
     {
+        Self::load_with_manifest_files(roots, std::iter::empty::<PathBuf>())
+    }
+
+    /// Loads recursive legacy `module.toml` roots plus exact external manifest files.
+    ///
+    /// Recursive discovery remains limited to files named `module.toml`. Each
+    /// explicit path is loaded exactly once as supplied; its surrounding
+    /// directory is not searched for other external manifests.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for inaccessible roots, symlink or non-regular explicit
+    /// manifests, invalid or duplicate manifests, an oversized combined
+    /// catalog, or invalid cross-manifest graph semantics.
+    pub fn load_with_manifest_files<I, P, J, Q>(roots: I, explicit_manifests: J) -> Result<Self>
+    where
+        I: IntoIterator<Item = P>,
+        P: AsRef<Path>,
+        J: IntoIterator<Item = Q>,
+        Q: AsRef<Path>,
+    {
         let mut files = Vec::new();
         for root in roots {
             collect_manifest_files(root.as_ref(), 0, &mut files)?;
         }
+        for manifest in explicit_manifests {
+            let path = manifest.as_ref();
+            validate_explicit_manifest_file(path)?;
+            files.push(path.to_path_buf());
+        }
+        Self::load_manifest_files(files)
+    }
+
+    fn load_manifest_files(mut files: Vec<PathBuf>) -> Result<Self> {
         files.sort();
         files.dedup();
         if files.len() > MAX_MANIFESTS {
@@ -1560,6 +1590,20 @@ fn collect_manifest_files(root: &Path, depth: usize, output: &mut Vec<PathBuf>) 
         {
             output.push(path);
         }
+    }
+    Ok(())
+}
+
+fn validate_explicit_manifest_file(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(Error::InvalidConfig(format!(
+            "explicit module manifest `{}` must be a regular non-symlink file",
+            path.display()
+        )));
     }
     Ok(())
 }
