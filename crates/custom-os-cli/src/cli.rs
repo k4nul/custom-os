@@ -244,6 +244,34 @@ mod tests {
             Command::Migrate(MigrateArgs { check: true })
         ));
     }
+
+    #[test]
+    fn parses_locked_offline_reproducible_build() {
+        let cli = Cli::try_parse_from([
+            "custom-os",
+            "build",
+            "--locked",
+            "--offline",
+            "--reproducible",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Build(BuildArgs {
+                debug: false,
+                locked: true,
+                offline: true,
+                reproducible: true,
+            })
+        ));
+    }
+
+    #[test]
+    fn reproducible_build_rejects_debug_mode() {
+        let error =
+            Cli::try_parse_from(["custom-os", "build", "--debug", "--reproducible"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -260,10 +288,23 @@ pub struct GraphArgs {
 }
 
 #[derive(Debug, Args)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent user-facing build flag"
+)]
 pub struct BuildArgs {
     /// Build the kernel with debug optimization settings.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "reproducible")]
     pub debug: bool,
+    /// Require custom-os.lock to match without updating resolution.
+    #[arg(long)]
+    pub locked: bool,
+    /// Disable network access for module and Cargo resolution.
+    #[arg(long)]
+    pub offline: bool,
+    /// Enforce deterministic release-build inputs and metadata.
+    #[arg(long)]
+    pub reproducible: bool,
 }
 
 #[derive(Debug, Args)]

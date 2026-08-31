@@ -17,8 +17,9 @@ use custom_os_module_package::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::cli::BuildArgs;
 use crate::commands::io::write_atomic;
-use crate::project::{Project, canonical_directory};
+use crate::project::{Project, ProjectLoadOptions, canonical_directory};
 
 pub const TOOLCHAIN: &str = "nightly-2026-07-20";
 pub const TARGET: &str = "x86_64-unknown-none";
@@ -36,6 +37,18 @@ pub(crate) struct BuildOutput {
     pub cargo_lock: PathBuf,
     pub sbom: PathBuf,
     pub manifest: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the internal options mirror four independent CLI build flags"
+)]
+pub(crate) struct BuildOptions {
+    pub debug: bool,
+    pub locked: bool,
+    pub offline: bool,
+    pub reproducible: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -148,9 +161,22 @@ struct CargoLockPackage {
 
 type CargoPackageLookup = BTreeMap<String, Vec<(String, Option<String>, String)>>;
 
-pub fn execute(root: &Path, debug: bool) -> Result<BuildOutput, String> {
-    let project = Project::load(root)?;
-    let output = build_project(&project, debug)?;
+pub fn execute(root: &Path, args: &BuildArgs) -> Result<BuildOutput, String> {
+    let options = BuildOptions {
+        debug: args.debug,
+        locked: args.locked || args.reproducible,
+        offline: args.offline,
+        reproducible: args.reproducible,
+    };
+    let project = Project::load_with_options(
+        root,
+        &ProjectLoadOptions {
+            locked: options.locked,
+            offline: options.offline,
+            ..ProjectLoadOptions::default()
+        },
+    )?;
+    let output = build_project_with_options(&project, options)?;
     println!("kernel:  {}", output.kernel.display());
     println!("image:   {}", output.image.display());
     println!("lockfile: {}", output.cargo_lock.display());
@@ -159,11 +185,25 @@ pub fn execute(root: &Path, debug: bool) -> Result<BuildOutput, String> {
     Ok(output)
 }
 
+pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutput, String> {
+    build_project_with_options(
+        project,
+        BuildOptions {
+            debug,
+            ..BuildOptions::default()
+        },
+    )
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "the build transaction keeps source verification and artifact publication ordered"
 )]
-pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutput, String> {
+pub(crate) fn build_project_with_options(
+    project: &Project,
+    options: BuildOptions,
+) -> Result<BuildOutput, String> {
+    let source_epoch = selected_source_epoch(project, options.reproducible)?;
     project.prepare_framework_link()?;
     let generated = project.generated_dir();
     reject_generated_root(&generated)?;
@@ -195,6 +235,7 @@ pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutpu
         &lockfile_path,
         &project.root,
         regenerate_lock,
+        options.offline,
     )?;
     verify_external_source_snapshot(
         project,
@@ -224,7 +265,11 @@ pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutpu
         .current_dir(&project.root)
         .env("CUSTOM_OS_GENERATED_ENTRY", &entry_path)
         .env("CUSTOM_OS_GIT_COMMIT", git_commit(&project.root));
-    let build_kind = if debug {
+    configure_cargo_environment(&mut cargo, project, options, source_epoch)?;
+    if options.offline {
+        cargo.arg("--offline");
+    }
+    let build_kind = if options.debug {
         "debug"
     } else {
         cargo.arg("--release");
@@ -272,6 +317,8 @@ pub(crate) fn build_project(project: &Project, debug: bool) -> Result<BuildOutpu
         &image,
         &sbom,
         &module_sources,
+        options.reproducible,
+        source_epoch,
     )?;
     let serialized = serde_json::to_string_pretty(&artifact_manifest)
         .map_err(|error| format!("cannot serialize artifact manifest: {error}"))?;
@@ -568,6 +615,10 @@ fn render_registry(project: &Project) -> Result<String, String> {
     .map_err(|error| format!("cannot serialize generated module registry: {error}"))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "artifact identity inputs stay explicit at the publication boundary"
+)]
 fn create_artifact_manifest(
     project: &Project,
     config_snapshot: &str,
@@ -576,6 +627,8 @@ fn create_artifact_manifest(
     image: &Path,
     sbom: &Path,
     module_sources: &[ArtifactModuleIdentity],
+    reproducible_build: bool,
+    source_epoch: Option<u64>,
 ) -> Result<ArtifactManifest, String> {
     let active_modules = project.graph.init_order().to_vec();
     let module_versions = active_modules
@@ -588,7 +641,6 @@ fn create_artifact_manifest(
         .collect();
     let project_git = git_state(&project.root);
     let framework_git = git_state(&project.framework_root);
-    let source_epoch = source_date_epoch()?;
     let (module_lock_path, module_lock_hash) = module_lock_identity(project)?;
     let resolved_module_lock_hash = project
         .expected_lock
@@ -659,7 +711,7 @@ fn create_artifact_manifest(
         kernel_hash: hash_file(kernel)?,
         image_hash: hash_file(image)?,
         sbom_hash: hash_file(sbom)?,
-        reproducible_build: source_epoch.is_some(),
+        reproducible_build,
         build_source_epoch: source_epoch,
         build_time_unix: build_timestamp(source_epoch)?,
         build_workflow_identity: build_workflow_identity(),
@@ -1296,6 +1348,7 @@ fn ensure_generated_lockfile(
     lockfile: &Path,
     working_directory: &Path,
     regenerate: bool,
+    offline: bool,
 ) -> Result<(), String> {
     let lock_exists = match fs::symlink_metadata(lockfile) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
@@ -1312,11 +1365,16 @@ fn ensure_generated_lockfile(
         return Ok(());
     }
 
-    let status = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    command
         .arg(format!("+{TOOLCHAIN}"))
         .args(["generate-lockfile", "--manifest-path"])
         .arg(manifest)
-        .current_dir(working_directory)
+        .current_dir(working_directory);
+    if offline {
+        command.arg("--offline").env("CARGO_NET_OFFLINE", "true");
+    }
+    let status = command
         .status()
         .map_err(|error| format!("cannot generate kernel Cargo.lock: {error}"))?;
     if !status.success() {
@@ -1679,6 +1737,115 @@ fn source_date_epoch() -> Result<Option<u64>, String> {
         .map_err(|error| format!("invalid SOURCE_DATE_EPOCH `{value}`: {error}"))
 }
 
+fn selected_source_epoch(project: &Project, reproducible: bool) -> Result<Option<u64>, String> {
+    let configured = source_date_epoch()?;
+    if !reproducible {
+        return Ok(configured);
+    }
+
+    let framework = git_state(&project.framework_root);
+    if framework.commit == "unknown" || framework.dirty != Some(false) {
+        return Err(format!(
+            "reproducible builds require a clean, readable framework Git checkout; {} is not cleanly pinned",
+            project.framework_root.display()
+        ));
+    }
+    match configured {
+        Some(epoch) => Ok(Some(epoch)),
+        None => git_commit_epoch(&project.framework_root, &framework.commit).map(Some),
+    }
+}
+
+fn git_commit_epoch(repository: &Path, revision: &str) -> Result<u64, String> {
+    let output = Command::new("git")
+        .args(["show", "-s", "--format=%ct", revision])
+        .current_dir(repository)
+        .output()
+        .map_err(|error| format!("cannot derive SOURCE_DATE_EPOCH from Git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot derive SOURCE_DATE_EPOCH from framework revision {revision}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let value = String::from_utf8(output.stdout)
+        .map_err(|_| "framework commit timestamp is not UTF-8".to_owned())?;
+    value.trim().parse().map_err(|error| {
+        format!(
+            "invalid framework commit timestamp `{}`: {error}",
+            value.trim()
+        )
+    })
+}
+
+fn configure_cargo_environment(
+    command: &mut Command,
+    project: &Project,
+    options: BuildOptions,
+    source_epoch: Option<u64>,
+) -> Result<(), String> {
+    if options.offline {
+        command.env("CARGO_NET_OFFLINE", "true");
+    }
+    if !options.reproducible {
+        return Ok(());
+    }
+
+    let epoch = source_epoch
+        .ok_or_else(|| "reproducible build mode did not resolve a SOURCE_DATE_EPOCH".to_owned())?;
+    command
+        .env("SOURCE_DATE_EPOCH", epoch.to_string())
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_BUILD_JOBS", "1")
+        .env("LANG", "C")
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .env("ZERO_AR_DATE", "1")
+        .env("CARGO_ENCODED_RUSTFLAGS", reproducible_rustflags(project)?)
+        .env_remove("RUSTFLAGS")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+    Ok(())
+}
+
+fn reproducible_rustflags(project: &Project) -> Result<String, String> {
+    let mut mappings = BTreeMap::from([
+        (project.root.clone(), "/custom-os/project".to_owned()),
+        (
+            project.framework_root.clone(),
+            "/custom-os/framework".to_owned(),
+        ),
+    ]);
+    for (name, source) in &project.resolved_sources {
+        if source.external {
+            mappings
+                .entry(source.source_root.clone())
+                .or_insert_with(|| format!("/custom-os/modules/{name}"));
+        }
+    }
+    let mut mappings = mappings.into_iter().collect::<Vec<_>>();
+    mappings.sort_by(|(left, _), (right, _)| {
+        right
+            .components()
+            .count()
+            .cmp(&left.components().count())
+            .then_with(|| left.cmp(right))
+    });
+    mappings
+        .into_iter()
+        .map(|(source, destination)| {
+            let source = source.to_str().ok_or_else(|| {
+                format!(
+                    "reproducible build path {} must be valid UTF-8",
+                    source.display()
+                )
+            })?;
+            Ok(format!("--remap-path-prefix={source}={destination}"))
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(|flags| flags.join("\u{1f}"))
+}
+
 fn build_timestamp(source_epoch: Option<u64>) -> Result<u64, String> {
     if let Some(value) = source_epoch {
         return Ok(value);
@@ -2012,11 +2179,11 @@ mod tests {
         )
         .unwrap();
 
-        ensure_generated_lockfile(&manifest, &lockfile, temp.path(), true).unwrap();
+        ensure_generated_lockfile(&manifest, &lockfile, temp.path(), true, false).unwrap();
         let mut source = fs::read_to_string(&lockfile).unwrap();
         source.push_str("# reuse-marker\n");
         fs::write(&lockfile, source).unwrap();
-        ensure_generated_lockfile(&manifest, &lockfile, temp.path(), false).unwrap();
+        ensure_generated_lockfile(&manifest, &lockfile, temp.path(), false, false).unwrap();
 
         assert!(
             fs::read_to_string(lockfile)

@@ -21,7 +21,7 @@ pub fn execute(cli: Cli) -> Result<(), String> {
         Command::Profile { command } => profiles::execute(&cli.project, command),
         Command::Module { command } => modules::execute(&cli.project, command),
         Command::Graph(args) => graph::execute(&cli.project, args.format),
-        Command::Build(args) => build::execute(&cli.project, args.debug).map(|_| ()),
+        Command::Build(args) => build::execute(&cli.project, &args).map(|_| ()),
         Command::Run(args) => run::execute(&cli.project, args.no_build),
         Command::Test(args) => test::execute(
             &cli.project,
