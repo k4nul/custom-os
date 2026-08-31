@@ -2,27 +2,75 @@
   "schemaVersion": "1.0.0",
   "kind": "project_architecture",
   "projectId": "custom-os",
+  "developmentVersion": "0.2.0",
+  "releaseStatus": "unreleased",
   "composition": "compile-time-static-registry",
   "target": "x86_64-unknown-none",
   "bootMode": "uefi",
-  "configuration": "custom-os.toml",
-  "kernelEntry": "kernel/src/main.rs",
+  "configuration": {
+    "path": "custom-os.toml",
+    "schema": 2
+  },
+  "contracts": {
+    "externalModuleManifest": {
+      "path": "schemas/custom-os-module.schema.json",
+      "schema": 2,
+      "filename": "custom-os-module.toml"
+    },
+    "moduleLock": {
+      "path": "schemas/custom-os-lock.schema.json",
+      "schema": 1,
+      "filename": "custom-os.lock"
+    },
+    "moduleSdk": {
+      "crate": "crates/module-sdk",
+      "packageVersion": "0.2.0",
+      "apiVersion": "1.0.0",
+      "compatibility": "source-level-only"
+    },
+    "rustToolchain": "nightly-2026-07-20"
+  },
   "boundaries": [
     {
-      "id": "host",
-      "paths": ["crates/custom-os-cli", "crates/os-config", "crates/image-builder", "xtask"],
-      "role": "validated generation, build, image, and QEMU orchestration"
+      "id": "host-resolution",
+      "paths": [
+        "crates/custom-os-cli",
+        "crates/os-config",
+        "crates/module-package",
+        "xtask"
+      ],
+      "role": "configuration, source, cache, lock, policy, graph, migration, build, test, and reproducibility orchestration"
     },
     {
-      "id": "kernel",
-      "paths": ["crates/kernel-core", "crates/module-api", "modules"],
-      "role": "no_std static kernel runtime and modules"
+      "id": "public-module-sdk",
+      "paths": ["crates/module-sdk"],
+      "role": "minimal author-facing no_std source API; no binary ABI or sandbox"
     },
     {
-      "id": "delivery",
-      "paths": ["profiles", "templates", "examples", "docs"],
-      "role": "reusable configurations, starter assets, examples, and contracts"
+      "id": "kernel-runtime",
+      "paths": ["crates/kernel-core", "crates/module-api", "modules", "kernel"],
+      "role": "internal no_std contracts, generated-contract validation, static initialization, commands, and platform code"
+    },
+    {
+      "id": "image-evidence",
+      "paths": ["crates/image-builder", "schemas", "scripts"],
+      "role": "deterministic image identifiers, schemas, validation, SBOM/checksum and evidence support"
+    },
+    {
+      "id": "distribution",
+      "paths": ["profiles", "templates", "examples", "docs", ".github/workflows"],
+      "role": "profiles, scaffolds, external fixtures, documentation, CI, and tagged release automation"
     }
+  ],
+  "crateReferences": [
+    "crates/custom-os-cli",
+    "crates/image-builder",
+    "crates/kernel-core",
+    "crates/module-api",
+    "crates/module-package",
+    "crates/module-sdk",
+    "crates/os-config",
+    "xtask"
   ],
   "moduleReferences": [
     "serial",
@@ -39,8 +87,73 @@
     "consent",
     "audit"
   ],
+  "externalFixtures": [
+    "examples/external-modules/greeting",
+    "examples/external-modules/audit-stats",
+    "examples/developer-external-greeting",
+    "examples/agentic-external-audit"
+  ],
+  "commandSurface": {
+    "implementedSourceLifecycle": [
+      "module install",
+      "module lock",
+      "module fetch",
+      "module update",
+      "module check",
+      "module verify",
+      "module graph",
+      "module test"
+    ],
+    "v0_2ReleaseRequired": [
+      "module test",
+      "build --locked",
+      "build --offline",
+      "build --reproducible",
+      "migrate --check",
+      "migrate"
+    ],
+    "statusSemantics": "implemented command presence is not release evidence; every required behavior must pass on the exact release commit"
+  },
+  "workflows": {
+    "ci": ".github/workflows/ci.yml",
+    "release": ".github/workflows/release.yml",
+    "releaseProvenanceStatus": "unverified-until-the-tagged-workflow-attests-and-verifies-every-v0.2-asset"
+  },
   "flows": {
-    "build": ["configuration", "profile-merge", "graph-validation", "registry-generation", "kernel-build", "uefi-image", "artifact-manifest"],
-    "boot": ["firmware", "bootloader", "kernel-entry", "serial", "memory", "interrupts", "module-init", "shell-or-runtime"]
-  }
+    "build": [
+      "configuration",
+      "profile-merge",
+      "source-resolution",
+      "cache-and-lock-validation",
+      "manifest-package-policy",
+      "dependency-capability-resolution",
+      "registry-contract-generation",
+      "kernel-build",
+      "uefi-image",
+      "sbom",
+      "artifact-manifest",
+      "checksums"
+    ],
+    "boot": [
+      "firmware",
+      "bootloader",
+      "kernel-entry",
+      "runtime-contract-validation",
+      "ordered-module-init",
+      "serial-markers",
+      "qemu-exit-33"
+    ],
+    "release": [
+      "strict-ci",
+      "qemu",
+      "reproducibility",
+      "draft-package",
+      "checksums",
+      "oidc-attestation",
+      "workflow-verification",
+      "publish",
+      "fresh-download-verification"
+    ]
+  },
+  "trustBoundary": "Third-party Rust may be untrusted before review, but custom-os provides no untrusted-code sandbox; selecting it admits host-build inputs and kernel code to the trusted computing base. Source identity, SBOMs, checksums, and provenance do not establish safety."
 }

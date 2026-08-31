@@ -4,15 +4,29 @@
   "projectId": "custom-os",
   "lifecycle": {
     "status": "development",
-    "completionPolicy": "No percentage or declared status proves completion; all required executable gates must pass for the release commit."
+    "targetRelease": "v0.2.0",
+    "completionPolicy": "No version field, percentage, file presence, help entry, or declared status proves completion; every required behavior-level gate must pass on the exact release commit.",
+    "unreleasedBlockers": [
+      "any missing, failed, blocked, or unrecorded required behavior gate on the exact release commit",
+      "missing baseline, external-module, or migrated-project QEMU markers and host exit 33",
+      "missing normalized-staging project comparison or separately normalized release-archive comparison",
+      "incomplete kernel/module or shipped host/SDK/template/schema inventory",
+      "missing per-asset OIDC attestation or constrained verification",
+      "missing fresh-download checksum, inventory, and provenance verification"
+    ]
   },
-  "generatedPaths": [".custom-os/", "target/"],
-  "localOnlyPaths": [".codex/", ".custom-os/", "target/", ".qemu/"],
+  "generatedPaths": [".custom-os/", "target/", "**/target/"],
+  "localOnlyPaths": [".codex/", ".custom-os/", ".qemu/", "target/", "**/target/"],
+  "workflows": {
+    "ordinaryCi": ".github/workflows/ci.yml",
+    "taggedRelease": ".github/workflows/release.yml",
+    "permissionRule": "ordinary CI is read-only; only tagged release jobs receive minimal publication and OIDC attestation permissions"
+  },
   "gates": [
     {
-      "id": "metadata",
+      "id": "management-metadata",
       "command": "python3 scripts/validate-management.py",
-      "proves": "JSON schema basics, unique IDs, existing references, and known module references"
+      "proves": "JSON parses, IDs are unique, indexed and boundary paths exist, and every built-in module is referenced"
     },
     {
       "id": "documentation-links",
@@ -20,20 +34,82 @@
       "proves": "repository-local Markdown link targets exist"
     },
     {
-      "id": "host",
+      "id": "format-and-lint",
+      "commands": [
+        "cargo fmt --all -- --check",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "cargo clippy -p custom-os-kernel-core --all-features --target x86_64-unknown-none -- -D warnings"
+      ],
+      "proves": "workspace formatting and configured host/kernel lint targets are clean"
+    },
+    {
+      "id": "host-tests",
       "command": "cargo test --workspace --all-targets",
-      "proves": "host-executable unit and integration behavior"
+      "proves": "host-executable unit and integration behavior, not firmware boot"
     },
     {
-      "id": "examples",
+      "id": "external-package-tests",
+      "commands": [
+        "env CARGO_TARGET_DIR=/tmp/custom-os-greeting-target cargo test --manifest-path examples/external-modules/greeting/Cargo.toml --locked --offline --config 'patch.crates-io.custom-os-module-sdk.path=\"crates/module-sdk\"'",
+        "env CARGO_TARGET_DIR=/tmp/custom-os-audit-target cargo test --manifest-path examples/external-modules/audit-stats/Cargo.toml --locked --offline --config 'patch.crates-io.custom-os-module-sdk.path=\"crates/module-sdk\"'"
+      ],
+      "proves": "the standalone examples compile and pass host compatibility/source-boundary tests outside a generated OS"
+    },
+    {
+      "id": "baseline-example-graphs",
+      "command": "scripts/check-examples.sh --graph",
+      "proves": "minimal, developer, and agentic configurations resolve"
+    },
+    {
+      "id": "baseline-example-builds",
       "command": "scripts/check-examples.sh --build",
-      "proves": "all example configurations resolve and produce kernel/images"
+      "proves": "baseline profiles produce validated kernel, image, SBOM, manifest, and checksum artifacts"
     },
     {
-      "id": "boot",
+      "id": "external-module-harness",
+      "commands": [
+        "custom-os module test examples/external-modules/greeting --require-qemu",
+        "custom-os module test examples/external-modules/audit-stats --require-qemu"
+      ],
+      "status": "required-before-v0.2-release",
+      "proves": "source policy, compile, registry, kernel, and expected-marker integration"
+    },
+    {
+      "id": "locked-offline-git",
+      "status": "required-before-v0.2-release",
+      "proves": "tag, branch, and exact revision resolve to one locked commit; populated cache builds with network denied and missing cache fails"
+    },
+    {
+      "id": "migration-v0-1",
+      "commands": ["custom-os migrate --check", "custom-os migrate"],
+      "status": "required-before-v0.2-release",
+      "proves": "immutable v0.1 generated fixture preview/apply/idempotence, backups, lock, diff, build, and QEMU behavior"
+    },
+    {
+      "id": "reproducibility",
+      "command": "cargo xtask compare-builds examples/minimal",
+      "proves": "two fresh sanitized copies of supplied project bytes and two clean framework clones produce byte-identical required project artifacts through normalized staging; this does not prove project Git cleanliness, arbitrary-path equality, or release-archive equality"
+    },
+    {
+      "id": "baseline-qemu",
       "command": "scripts/check-examples.sh --boot",
-      "proves": "all example QEMU serial markers and success exits"
+      "proves": "baseline serial markers, timeouts, and expected QEMU host exit 33"
+    },
+    {
+      "id": "external-qemu",
+      "status": "required-before-v0.2-release",
+      "projects": [
+        "examples/developer-external-greeting",
+        "examples/agentic-external-audit"
+      ],
+      "proves": "external readiness/command markers plus expected QEMU host exit 33"
+    },
+    {
+      "id": "release-supply-chain",
+      "workflow": ".github/workflows/release.yml",
+      "status": "required-before-v0.2-release",
+      "proves": "separately normalized release packaging, complete nonempty shipped-component SBOMs, checksums, per-asset OIDC attestations, draft gating, and fresh-download verification for the exact tag commit"
     }
   ],
-  "releaseRule": "A release requires every gate; host-only success must not be reported as boot success."
+  "releaseRule": "Do not create or publish v0.2.0 unless every required gate succeeds on the tag commit; host-only, blocked QEMU, checksum-only, or workflow-declaration evidence is insufficient."
 }

@@ -1,20 +1,45 @@
 # Module system
 
-A module consists of a `module.toml`, a `no_std` Rust crate, one public static
-`ModuleRegistration`, and focused tests. Manifests declare identity, kind,
-dependencies, optional dependencies, provided/required capabilities,
-initialization phase, commands, configuration schema, crate location, and
-whether unsafe code is allowed.
+A custom-os module is a `no_std` Rust crate, one declarative manifest, one
+public static `ModuleRegistration`, and focused tests. Modules are resolved on
+the host and statically linked into the kernel; installing a source does not
+create a runtime plugin boundary.
+
+## Package classes
+
+- **Built-in:** framework-owned `modules/<name>/module.toml`, fixed by the
+  framework Git revision.
+- **Project-local:** an OS-owned `modules/<name>/module.toml`, identified by its
+  project-relative path and source content hash.
+- **External path:** independent `custom-os-module.toml` and Cargo package,
+  referenced by a portable project-relative path and content hash.
+- **External Git:** the same independent package, selected from normalized HTTPS
+  Git, cached by exact commit/subdirectory, and locked by content hash.
+
+All classes normalize to the same graph model. An external package must use
+manifest schema 2 and declare framework, SDK, target, boot mode, and toolchain
+compatibility. Built-in schema 1 remains an internal framework format; module
+authors must not treat it as the public package contract.
+
+An independently sourced package may be untrusted before review. Because build
+inputs and linked code are not sandboxed, selecting it admits it to the trusted
+computing base; source validation does not turn it into safely isolated code.
 
 ## Resolution
 
-The host catalog validates every discovered manifest before building. Starting
-from profile and explicitly enabled modules, it expands hard dependencies and
-capability providers. It rejects unknown modules, duplicate names, duplicate
-command ownership, cycles, missing providers, invalid configuration, and a
-dependency whose initialization phase would run after its consumer.
+Starting from profile and explicit modules, the resolver repeatedly expands:
 
-Initialization phases are ordered:
+1. hard named dependencies;
+2. optional dependencies activated by configured features; and
+3. deterministic compatible providers for required capabilities.
+
+It validates SemVer requirements, unknown names, duplicate identities and shell
+commands, conflicts, missing or incompatible providers, exclusive-provider
+collisions, dependency cycles, module configuration, and initialization-phase
+inversions. One module name resolves to one source and one version. It never
+silently selects between incompatible versions.
+
+Initialization phases are:
 
 1. `early-boot`
 2. `memory-ready`
@@ -24,19 +49,38 @@ Initialization phases are ordered:
 6. `runtime-ready`
 7. `user-interface-ready`
 
-Within those constraints the result is deterministic. `custom-os graph` emits
-text, JSON, or DOT; `custom-os explain <module>` identifies whether the module
-came from explicit configuration, a profile, a named dependency, or a
-capability edge.
+Edges point from provider/dependency to consumer. A provider cannot initialize
+after its consumer. Among otherwise ready nodes, phase and lexical module name
+produce stable ordering. Inspect the result with either command:
 
-## Runtime contract
+```console
+custom-os graph --format text
+custom-os module graph --format json
+custom-os module graph --format dot
+custom-os explain greeting
+```
 
-The generated kernel holds a static slice of `&ModuleRegistration`. Kernel core
-validates its order, installs immutable runtime metadata, calls every `init`
-function, records results, and collects command slices into the command registry.
-This provides runtime discovery of statically linked metadata, not dynamic
-loading. Changing enabled modules requires rebuilding the kernel and image.
+Graph output includes version, built-in/external source identity, compatibility,
+named and capability edges, and initialization order.
 
-The shared API intentionally avoids global reflection and heap-allocated trait
-objects for registration. See [Writing a module](WRITING_A_MODULE.md) and
-[Capabilities](CAPABILITIES.md).
+## Build and runtime contract
+
+The generated kernel Cargo manifest names the resolved crate roots, requested
+features, and the trusted framework SDK patch. The generated entry contains:
+
+- a static slice of linked `ModuleRegistration` values;
+- a parallel expected manifest contract;
+- materialized module configuration; and
+- smoke commands and kernel settings.
+
+Before any module initializer runs, kernel core compares count, order, name,
+version, kind, phase, dependencies, optional dependencies, capabilities, and
+command names. It then installs immutable runtime metadata, calls each `init`,
+records the result, and builds the command registry. This detects a package whose
+linked registration diverges from its manifest; it does not isolate malicious
+code.
+
+See [Dependency resolution](DEPENDENCY_RESOLUTION.md),
+[Capability resolution](CAPABILITY_RESOLUTION.md),
+[External modules](EXTERNAL_MODULES.md), and
+[Writing a module](WRITING_A_MODULE.md).

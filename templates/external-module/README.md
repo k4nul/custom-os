@@ -13,9 +13,10 @@ trusted custom-os checkout. For local development, keep the dependency contract
 unchanged and use a Cargo source patch:
 
 ```console
+export CUSTOM_OS_FRAMEWORK_ROOT=/path/to/custom-os
 CARGO_TARGET_DIR="../.custom-os-target-{{MODULE_NAME}}" \
   cargo test --locked \
-  --config 'patch.crates-io.custom-os-module-sdk.path="../custom-os/crates/module-sdk"'
+  --config "patch.crates-io.custom-os-module-sdk.path=\"$CUSTOM_OS_FRAMEWORK_ROOT/crates/module-sdk\""
 ```
 
 The included CI example checks out the exact framework revision used to create
@@ -33,9 +34,12 @@ intentionally covers every in-tree file. Run the host tests and compatibility
 test, then check the `no_std` target:
 
 ```console
-CARGO_TARGET_DIR="../.custom-os-target-{{MODULE_NAME}}" cargo test --locked
 CARGO_TARGET_DIR="../.custom-os-target-{{MODULE_NAME}}" \
-  cargo check --locked --target x86_64-unknown-none
+  cargo test --locked \
+  --config "patch.crates-io.custom-os-module-sdk.path=\"$CUSTOM_OS_FRAMEWORK_ROOT/crates/module-sdk\""
+CARGO_TARGET_DIR="../.custom-os-target-{{MODULE_NAME}}" \
+  cargo check --locked --target x86_64-unknown-none \
+  --config "patch.crates-io.custom-os-module-sdk.path=\"$CUSTOM_OS_FRAMEWORK_ROOT/crates/module-sdk\""
 ```
 
 The scaffold is not installed into an OS project automatically. Package and

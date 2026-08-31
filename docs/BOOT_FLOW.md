@@ -20,10 +20,14 @@ initializers.
 
 Successful bootstrap prints `CUSTOM-OS BOOT OK`, `PROFILE: <name>`, and a
 `MODULES:` list. An active shell additionally prints `CUSTOM-OS SHELL READY`;
-the agent profile prints `AGENTIC RUNTIME READY`. Panic and fatal initialization
-paths report to serial. Smoke mode exits QEMU through the configured
-`isa-debug-exit` port; interactive mode waits for keyboard events and supports
-the `shutdown` command.
+the agent profile prints `AGENTIC RUNTIME READY`. External fixtures also require
+the `module test` convention `EXTERNAL MODULE READY: <module.name>` and, when
+commands are declared, successful execution of the first command invoked
+without arguments. These are harness conventions, not manifest fields. Panic and fatal
+initialization paths report to serial. Smoke mode exits QEMU through the
+configured `isa-debug-exit` port; the expected host status is `33` and is
+successful only after every serial marker. Interactive mode waits for keyboard
+events and supports the `shutdown` command.
 
 The initial platform is intentionally legacy-QEMU-focused: COM1, framebuffer,
 8259 PIC, PIT, and PS/2 keyboard. This is not a statement of general PC hardware

@@ -5,38 +5,110 @@
     "id": "custom-os",
     "type": "rust.modular-research-os",
     "status": "development",
+    "targetRelease": "v0.2.0",
     "publicRepository": true
   },
   "scope": {
-    "owns": ["crates/", "modules/", "profiles/", "templates/", "examples/", "docs/", "scripts/"],
+    "owns": [
+      "crates/",
+      "modules/",
+      "profiles/",
+      "templates/",
+      "examples/",
+      "schemas/",
+      "docs/",
+      "scripts/",
+      ".github/workflows/"
+    ],
     "excludes": [".codex/", ".custom-os/", ".qemu/", "target/", "**/target/"]
   },
+  "contracts": {
+    "configurationSchema": 2,
+    "externalModuleManifestSchema": 2,
+    "moduleLockSchema": 1,
+    "moduleSdkPackageVersion": "0.2.0",
+    "moduleSdkApiVersion": "1.0.0",
+    "rustToolchain": "nightly-2026-07-20",
+    "target": "x86_64-unknown-none",
+    "bootMode": "uefi"
+  },
   "editPolicy": {
-    "composition": "compile-time only",
-    "unsafeBoundary": "boot and hardware code only, with adjacent safety rationale and inventory update",
+    "composition": "compile-time static registry only",
+    "sdkBoundary": "external modules use crates/module-sdk only; it is a source API and not a binary ABI",
+    "externalTrust": "third-party Rust may be untrusted before review, but selecting it admits unsandboxed host-build and kernel-runtime code to the trusted computing base",
+    "unsafeBoundary": "framework unsafe stays in documented boot/hardware code; allowing external unsafe code expands the separately reviewed boundary",
     "generatedFiles": "do not hand-edit or commit .custom-os outputs",
+    "locksAndSchemas": "treat public schemas, custom-os.lock semantics, SDK API, migrations, workflows, and Cargo locks as compatibility/risk-sensitive changes",
     "crossRepositoryEdits": "require explicit user instruction"
+  },
+  "sourcePolicy": {
+    "defaultAllowed": ["normalized HTTPS module fetch", "declared licenses not explicitly denied"],
+    "defaultDenied": [
+      "local Git protocol",
+      "dirty path source",
+      "unlocked external build",
+      "build script and build dependency",
+      "proc macro",
+      "native link",
+      "generated code",
+      "unsafe external code"
+    ],
+    "defaultLimits": {
+      "bytes": 16777216,
+      "files": 4096
+    },
+    "limitations": [
+      "Git blob filters are per object and do not cap total transfer",
+      "pre/post hashing is not an atomic mutable-path snapshot",
+      "lock and checksum identity do not establish safety"
+    ]
   },
   "validation": {
     "requiredWhenCodeChanges": [
       "cargo fmt --all -- --check",
       "cargo clippy --workspace --all-targets -- -D warnings",
+      "cargo clippy -p custom-os-kernel-core --all-features --target x86_64-unknown-none -- -D warnings",
       "cargo test --workspace --all-targets"
     ],
     "requiredWhenConfigurationChanges": [
       "scripts/check-examples.sh --graph",
       "scripts/check-examples.sh --build"
     ],
+    "requiredWhenModuleSourceChanges": [
+      "module check",
+      "module lock",
+      "module verify --all",
+      "module graph in text/json/dot",
+      "external package host and no_std compile tests",
+      "locked/offline cache behavior",
+      "module test and QEMU marker evidence"
+    ],
     "requiredWhenDocsOrManagementChanges": [
       "python3 scripts/validate-management.py",
       "python3 scripts/check-doc-links.py"
     ],
-    "releaseOnly": ["scripts/check-examples.sh --boot"]
+    "releaseOnly": [
+      "clean exact release commit",
+      "baseline and external QEMU exit 33",
+      "v0.1 migration fixture build and boot",
+      "fresh sanitized project-copy and clean framework-clone equality through normalized staging, plus a separate normalized release-archive comparison",
+      "complete SBOM reconciliation",
+      "top-level and internal checksums",
+      "OIDC artifact attestation creation and constrained verification",
+      "fresh release asset download verification"
+    ]
   },
   "strictEvidence": {
     "declarationsAreNotProof": true,
-    "fileExistenceIsNotBootProof": true,
-    "qemuBootRequires": ["configured serial markers", "timeout enforcement", "expected debug-exit result"],
-    "missingQemuStatus": "OPTIONAL_MISSING_OR_BLOCKED"
+    "fileExistenceIsNotBehaviorProof": true,
+    "lockPresenceIsNotLockValidity": true,
+    "checksumIsNotSbomOrProvenance": true,
+    "qemuBootRequires": [
+      "configured serial markers",
+      "timeout enforcement",
+      "expected host debug-exit status 33"
+    ],
+    "missingQemuStatus": "OPTIONAL_MISSING_OR_BLOCKED",
+    "releaseStatus": "unreleased-until-all-required-gates-pass"
   }
 }

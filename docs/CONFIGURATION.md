@@ -1,82 +1,117 @@
 # Configuration reference
 
-`custom-os.toml` is strict TOML: unknown fields are errors. Schema `1` supports
-the sections below. Defaults exist for many fields, but generated projects write
-them explicitly so review shows the complete intent.
+`custom-os.toml` is strict TOML: unknown fields are errors. Normal v0.2 project
+loading accepts `schema = 2`; schema 1 is accepted only through the explicit
+`custom-os migrate` path.
 
 ## Top-level sections
 
 | Section | Fields and constraints |
 | --- | --- |
-| root | `schema = 1` only. |
-| `[os]` | `name`, SemVer `version`, non-empty `vendor`, optional `description`. |
-| `[target]` | `architecture = "x86_64"`, `boot = "uefi"`; no other target is accepted. |
-| `[profile]` | `name`; must resolve from framework or project `profiles/`. |
-| `[modules]` | Unique `enabled` module names and `[modules.config.<name>]` tables. |
-| `[kernel]` | Unique `features`: `interrupts`, `keyboard`, `shell`, or `timer`. |
-| `[shell]` | `banner`, non-empty bounded `prompt`, and single-token `default_command`. |
-| `[logging]` | `level` (`trace`, `debug`, `info`, `warn`, `error`, `off`), `serial`, `console`. |
-| `[memory]` | `heap_initial_kib`, `heap_max_kib`, `stack_kib`, optional `physical_memory_limit_mib`. |
-| `[tests]` | `run_boot`, timeout, serial markers, shell requirement, smoke commands, exit behavior. |
-| `[qemu]` | command name, `q35`/`pc`, `auto`/`tcg`/`kvm`, memory, CPUs, headless, firmware, extra args. |
+| root | `schema = 2` only. |
+| `[os]` | `name`, SemVer `version`, nonempty `vendor`, optional `description`. The OS version is independent of the framework version. |
+| `[target]` | `architecture = "x86_64"`, `boot = "uefi"`. |
+| `[profile]` | `name`, resolved from framework or project `profiles/`. |
+| `[modules]` | Unique `enabled` module names. |
+| `[modules.sources]` | External module name to portable path or `git+https://` specification. |
+| `[modules.features]` | Module name to unique feature names that activate declared optional dependencies. |
+| `[modules.policy]` | External-source trust and resource limits. |
+| `[modules.config.<name>]` | Values validated against the active module's manifest schema. |
+| `[kernel]` | Unique supported features: `interrupts`, `keyboard`, `shell`, `timer`. |
+| `[shell]` | Banner, bounded prompt, and single-token default command. |
+| `[logging]` | Level plus serial/console switches. |
+| `[memory]` | Initial/maximum heap, stack, optional physical-memory limit. |
+| `[tests]` | Boot toggle/timeout, literal serial markers, shell requirement, smoke commands, exit behavior. |
+| `[qemu]` | Command name, `q35`/`pc`, `auto`/`tcg`/`kvm`, memory, CPUs, headless, project-relative firmware, separate extra arguments. |
 
-The 0.1 allocator maps `heap_initial_kib` once during boot and does not grow at
-runtime. `heap_max_kib` is therefore a validated forward-compatible ceiling,
-not additional memory that the allocator can currently claim.
+The allocator maps `heap_initial_kib` during boot and does not currently grow to
+`heap_max_kib`; the latter is a validated ceiling. Bootstrap modules are
+`serial`, `logger`, `memory`, and `console`. Profile values and explicit module
+selections are merged; use `module graph` to see the result.
 
-The mandatory bootstrap modules are `serial`, `logger`, `memory`, and
-`console`. A profile may add modules, kernel features, and module configuration;
-explicit project values are retained by the merge. Run `custom-os graph` to see
-the resolved result, not merely the literal `enabled` array.
+## Module sources and features
 
-Generated Cargo features and the `KERNEL FEATURES` boot marker contain the
-supported features requested by configuration plus those implied by active
-platform modules and feature dependencies.
+```toml
+[modules]
+enabled = ["serial", "logger", "memory", "console", "greeting"]
 
-## Framework selection
+[modules.sources]
+greeting = "../custom-os-module-greeting"
 
-For a generated project, `framework.toml` records a path to a framework
-checkout plus its Git `HEAD`. The CLI verifies that 40-character revision
-before loading profiles or modules. `version` and `git` are distribution
-metadata; they do not download or select a checkout. The reserved revisions
-`workspace` and `unpublished` skip the Git check and are intended for in-tree
-examples or unpublished development.
+[modules.features]
+example-provider = ["reports"]
 
-`CUSTOM_OS_FRAMEWORK_ROOT` explicitly selects another checkout and bypasses the
-`framework.toml` path/revision check. Before compiling scaffolded modules, the
-CLI points the ignored `.custom-os/framework` link at that selected checkout;
-tracked module manifests therefore remain portable and unchanged.
+[modules.config.greeting]
+salutation = "hello from configuration"
+```
+
+A source-map key must match its manifest module name. Path strings are stored as
+relative portable identities. Git strings use one `tag`, `branch`, or full
+40-character `rev` selector and optional `subdir`; the lock stores the resolved
+commit. See [Module sources](MODULE_SOURCES.md).
+
+Feature names must exist in the manifest. Each feature activates only declared
+optional module dependencies; features are also forwarded to the generated
+Cargo dependency along with the manifest's required build features.
+
+## Source policy
+
+Defaults allow normalized HTTPS module fetches but deny high-risk build inputs:
+
+```toml
+[modules.policy]
+allow_network = true
+allow_local_git = false
+allow_dirty_paths = false
+allow_unlocked_builds = false
+allow_build_scripts = false
+allow_proc_macros = false
+allow_native_dependencies = false
+allow_generated_code = false
+allow_unsafe_code = false
+allowed_licenses = []
+denied_licenses = []
+max_source_bytes = 16777216
+max_source_files = 4096
+```
+
+An empty allow-list accepts any valid declared license not denied; it is not a
+legal review. Byte limits may be 1 byte–1 GiB and file limits 1–100,000. The
+defaults are 16 MiB and 4,096 files. See
+[External-module security](EXTERNAL_MODULE_SECURITY.md) before relaxing policy.
+
+## Framework selection and lock
+
+Generated `framework.toml` records a path checkout and expected Git `HEAD`.
+`CUSTOM_OS_FRAMEWORK_ROOT` explicitly selects another checkout. `version` and
+`git` fields describe distribution identity; they do not download a framework.
+`workspace`/`unpublished` revisions exist only for in-tree/unpublished
+development and do not provide release provenance.
+
+`custom-os.lock` independently records the exact framework commit, source and
+graph identities, SDK/manifest/toolchain/target compatibility, and every module.
+External modules require it by default. See [Lock file](LOCKFILE.md).
 
 ## Module configuration
 
-Configuration is a TOML table keyed by module name:
-
-```toml
-[modules.config.logger]
-level = "debug"
-
-[modules.config.timer]
-frequency_hz = 100
-```
-
-Each key is checked against the module manifest's `config_schema`. Current
-manifest options are logger `level`, memory `heap_bytes`, keyboard
-`queue_capacity`, shell `prompt`, and timer `frequency_hz`. Values outside a
-declared type, enum, or numeric bound fail before compilation. Omitted declared
-defaults are included in the generated runtime `ModuleConfiguration`. An
-explicit module shell prompt overrides `[shell].prompt`; otherwise the global
-prompt remains the kernel-facing fallback.
+Each field is checked for declared type (`boolean`, `integer`, `string`, or
+`string-list`), required/default relationship, enum, and numeric bounds. Unknown
+fields and configuration for inactive modules fail. Defaults are materialized
+into the generated read-only module configuration.
 
 ## Test and QEMU boundaries
 
-`expected_serial` contains literal substrings that must all appear. A timeout
-must be 1–600 seconds and starts after image construction, when QEMU is
-launched. Smoke commands are executed through the same modular command registry
-as interactive input. `custom-os test` embeds those commands and forces a
-successful guest exit; `exit_after_smoke = true` opts ordinary builds/runs into
-the same behavior. `qemu.binary` is a command name, not an arbitrary path; a
-firmware override is project-relative and may not escape the project.
-`extra_args` are passed as separate arguments without a shell.
+`expected_serial` entries are literal required substrings. The 1–600 second
+timeout starts when QEMU launches. Smoke commands run through the same static
+command registry as interactive input. Test mode forces the guest success exit;
+`exit_after_smoke = true` opts ordinary builds/runs into it and must not leak into
+normal release images. The successful host status is `33` and is accepted only
+with every marker.
 
-Use `custom-os docs` to render the active profile, initialization order,
-commands, capabilities, memory values, and kernel features after resolution.
+`qemu.binary` is a command name, firmware overrides may not escape the project,
+and `extra_args` are passed directly without a shell. Treat extra arguments as a
+reviewed exposure boundary.
+
+Use `custom-os docs` to render the effective profile, order, commands,
+capabilities, memory values, and kernel features after resolution. Use
+`module graph` for source/version details.

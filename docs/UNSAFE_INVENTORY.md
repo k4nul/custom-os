@@ -4,6 +4,15 @@ Unsafe Rust is allowed only for bootloader-provided memory/framebuffer contracts
 and x86 hardware I/O. Each call site has an adjacent `SAFETY` comment; ordinary
 state-machine and policy modules use `#![forbid(unsafe_code)]`.
 
+This inventory covers framework-owned code only. Third-party source may be
+untrusted before review, but selecting an external module admits unsandboxed
+kernel code into the trusted computing base. External modules default to
+`unsafe_allowed = false`, their crate root must then place
+`#![forbid(unsafe_code)]` immediately after `#![no_std]`, and the OS policy
+defaults to `allow_unsafe_code = false`. Enabling both declarations expands the
+trusted unsafe boundary and requires a separate source inventory/review; it does
+not make the code part of this table.
+
 | Location | Purpose and invariant | Removal path |
 | --- | --- | --- |
 | `crates/kernel-core/src/lib.rs` (`initialize_framebuffer`) | Converts the bootloader's unique live framebuffer descriptor to the console API. BootInfo owns the static buffer and supplies validated dimensions/stride. | A safe owned framebuffer type from the bootloader/console boundary. |
@@ -20,5 +29,7 @@ state-machine and policy modules use `#![forbid(unsafe_code)]`.
 
 The `serial`, `console`, `memory`, `interrupts`, `timer`, and `keyboard` manifests
 set `unsafe_allowed = true`; other module manifests set it to false. Host-side
-filesystem/process code uses safe Rust. Review this inventory with
-`rg -n "unsafe|SAFETY" crates modules` whenever unsafe code changes.
+filesystem/process code uses safe Rust. Review framework code with
+`rg -n "unsafe|SAFETY" crates modules` and separately inspect every locked
+external source whenever unsafe policy or code changes. A clean search is source
+evidence only; compile tests and QEMU behavior remain required.

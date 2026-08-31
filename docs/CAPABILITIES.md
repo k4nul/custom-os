@@ -28,6 +28,9 @@ themselves. The agent runtime additionally calls the consent service and will
 not execute a plan whose immutable decision is absent, denied, or bound to a
 different plan identity.
 
-Capabilities are defined as a closed enum in the initial module API. Adding one
-is a framework API change: update the enum/string mapping, manifests, provider
-and consumer tests, graph tests, and this table together.
+The public SDK has typed variants for common framework capabilities and
+`Capability::Custom` for another validated dotted name. Multiple non-exclusive
+providers may be active; deterministic resolution selects the consumer edge.
+If a manifest lists a provided capability in `exclusive_provides`, a second
+active provider is an error. See [Capability resolution](CAPABILITY_RESOLUTION.md)
+for selection, conflicts, ordering, and external-module behavior.
