@@ -1,9 +1,9 @@
 # Releasing
 
 A tag is a statement about executable evidence, not repository completeness by
-inspection. `v0.2.0` does not exist merely because workspace packages say
-`0.2.0`; do not tag or publish while a required gate is failed or blocked. Never
-move/force-push the tag, alter `v0.1.0`, or overwrite published assets.
+inspection. Workspace packages saying `0.2.0` do not create a release; do not
+tag or publish while a required gate is failed or blocked. Never move/force-push
+the tag, alter `v0.1.0`, or overwrite published assets.
 
 ## Release-commit gates
 
@@ -66,5 +66,6 @@ asset list, checksum results, and attestation verification output only after
 those commands succeed.
 
 No workflow file, draft, checksum list, or local dry run alone clears the
-release gate. v0.2 remains unreleased until the exact tag commit completes this
-workflow and the published assets are independently downloaded and verified.
+release gate. A v0.2.0 candidate remains unpublished until the exact tag commit
+completes this workflow, and it remains unverified for a consumer until the
+published assets are independently downloaded and checked.

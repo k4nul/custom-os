@@ -6,6 +6,8 @@ compatibility identities; see [Compatibility](docs/COMPATIBILITY.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-08-31
+
 ### Added
 
 - Add the source-level `custom-os-module-sdk` facade (SDK API `1.0.0`) and a
@@ -43,10 +45,6 @@ compatibility identities; see [Compatibility](docs/COMPATIBILITY.md).
   sandboxing, and that checksums, SBOMs, and signed provenance prove different
   properties.
 
-The v0.2.0 date and release link will be added only after all host, external
-module, reproducibility, QEMU, packaging, checksum, and attestation verification
-gates pass. This section does not assert that a v0.2.0 release exists.
-
 ## [0.1.0] - 2026-08-30
 
 - Add a typed host CLI for project generation, profiles, module graphs, builds,
@@ -59,4 +57,5 @@ gates pass. This section does not assert that a v0.2.0 release exists.
   host/kernel, artifact-integrity, and QEMU boot coverage.
 
 [0.1.0]: https://github.com/k4nul/custom-os/releases/tag/v0.1.0
-[Unreleased]: https://github.com/k4nul/custom-os/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/k4nul/custom-os/releases/tag/v0.2.0
+[Unreleased]: https://github.com/k4nul/custom-os/compare/v0.2.0...HEAD

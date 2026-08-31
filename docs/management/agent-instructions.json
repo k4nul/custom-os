@@ -4,8 +4,8 @@
   "project": {
     "id": "custom-os",
     "type": "rust.modular-research-os",
-    "status": "development",
-    "targetRelease": "v0.2.0",
+    "status": "released",
+    "release": "v0.2.0",
     "publicRepository": true
   },
   "scope": {
@@ -109,6 +109,6 @@
       "expected host debug-exit status 33"
     ],
     "missingQemuStatus": "OPTIONAL_MISSING_OR_BLOCKED",
-    "releaseStatus": "unreleased-until-all-required-gates-pass"
+    "releaseStatus": "v0.2.0-with-required-evidence-gates"
   }
 }

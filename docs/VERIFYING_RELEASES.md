@@ -1,8 +1,8 @@
 # Verifying releases
 
-The commands below apply only after the named release actually exists. This
-document defines the v0.2 verification contract; it does not claim that
-`v0.2.0`, its assets, or attestations have already been published or verified.
+The commands below define the v0.2.0 verification contract. Treat a named
+release, downloaded asset set, or attestation as unverified until the applicable
+commands succeed with all identity constraints intact.
 
 Use GitHub CLI with attestation support and a clean destination:
 

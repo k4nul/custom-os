@@ -2,10 +2,10 @@
 
 `custom-os` is a modular Rust framework for building small, bootable research
 operating systems from a typed configuration, reusable profiles, and a static
-module graph. Version 0.2 is under development and adds source-verified external
+module graph. Version 0.2.0 adds source-verified external
 modules, deterministic locks, offline caching, reproducibility checks, and
-supply-chain evidence. No v0.2 release or attestation should be assumed until a
-tagged release and its verification workflow complete.
+supply-chain evidence. Accept release and attestation claims only for the exact
+tag after its verification workflow and independent download checks succeed.
 
 The target remains deliberately narrow: `x86_64-unknown-none`, UEFI, and QEMU.
 This is not Linux-compatible, POSIX-complete, a general hardware platform, or a

@@ -44,7 +44,7 @@ module sources. It does **not**, by itself, inventory host CLI build dependencie
 that are absent from the kernel Cargo lock. If a release distributes a host CLI
 or SDK/schema archive, its release SBOM/inventory must cover those shipped
 components separately. That coverage and the downloaded release SBOM must be
-validated before v0.2 is published.
+validated as part of v0.2.0 release verification.
 
 An SBOM is an inventory, not a checksum, vulnerability scan, safety review,
 signature, or provenance attestation. See [Supply chain](SUPPLY_CHAIN.md) and

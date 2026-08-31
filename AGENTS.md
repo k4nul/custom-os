@@ -5,7 +5,7 @@
     "id": "custom-os",
     "root": ".",
     "developmentVersion": "0.2.0",
-    "releaseStatus": "unreleased"
+    "releaseStatus": "released"
   },
   "map": {
     "managementIndex": "docs/management/INDEX.json",

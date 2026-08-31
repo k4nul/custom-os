@@ -2,8 +2,8 @@
 
 Evidence is layered. A higher layer does not become successful because a lower
 layer passed, and declared status/file existence never substitutes for behavior.
-This document defines gates; it does not claim that the unreleased v0.2 commit
-or future release has passed them.
+This document defines gates; it does not make an individual commit, workflow,
+or downloaded release pass them without the corresponding executable evidence.
 
 ## Host checks
 

@@ -25,9 +25,9 @@ custom-os build --locked --offline
 ```
 
 The v0.2 build contract requires `--offline` to propagate offline behavior to
-source resolution and Cargo. On an unreleased development checkout, confirm the
-flag with `custom-os build --help` and a network-denied integration test; do not
-infer offline safety from a successful online build.
+source resolution and Cargo. Confirm the flag with `custom-os build --help` and
+a network-denied integration test; do not infer offline safety from a successful
+online build.
 
 An offline Git source needs:
 

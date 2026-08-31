@@ -3,13 +3,13 @@
 No roadmap entry is complete because files exist or a status field says so.
 Completion requires the behavior-level evidence named in [Testing](TESTING.md).
 
-## v0.2 release stabilization
+## v0.2.0 release scope
 
-The development tree contains the source-level SDK, schema-2 packages, source
+Version 0.2.0 delivers the source-level SDK, schema-2 packages, source
 resolver/cache/lock, generated external registration, deterministic image work,
-SBOM/artifact inventory, migration work, and representative external examples.
-The version is not released until all of the following are independently
-verified on the release commit:
+SBOM/artifact inventory, v0.1 migration, and representative external examples.
+Its release evidence contract requires all of the following on the exact tag
+commit:
 
 1. the complete module CLI, including `module test`, and locked/offline/
    reproducible build flags;
@@ -26,16 +26,10 @@ verified on the release commit:
    and fresh-download checksum/provenance verification; and
 8. documentation/management validators and ordinary CI on the tag commit.
 
-A missing or blocked required gate keeps v0.2 unreleased; it is not converted to
-an optional check.
-
-The unavoidable current release blockers are evidence gaps, even where source
-code exists: the exact release commit still needs complete CI and required QEMU
-results, both external-module harness results, the immutable v0.1 migration
-build/boot result, normalized project and release-package comparisons, complete
-inventories for every shipped component, per-asset OIDC attestations, and a
-fresh-download verification. The last two cannot exist for `v0.2.0` before its
-tagged workflow runs, so this development tree must not be described as released.
+A missing or blocked required gate is not converted to an optional check.
+Source files or status fields alone do not prove this list: use the tagged
+workflow, published release assets, constrained attestations, and independent
+fresh-download verification as the corresponding evidence.
 
 ## Later work
 

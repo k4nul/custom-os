@@ -20,9 +20,9 @@ mode when requested, and remaps project/framework source paths. A manifest field
 such as `reproducible_build: true` records requested build conditions; it does
 not by itself prove two outputs are equal.
 
-Because v0.2 is still under development, verify these flags with
-`custom-os build --help` and behavior-level tests. Missing flags or a build that
-still reads mutable/unlocked/network inputs blocks the release.
+Verify these flags with `custom-os build --help` and behavior-level tests.
+Missing flags or a build that still reads mutable/unlocked/network inputs does
+not satisfy the release contract.
 
 ## Normalized-staging two-build evidence
 

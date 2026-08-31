@@ -3,7 +3,7 @@
   "kind": "project_architecture",
   "projectId": "custom-os",
   "developmentVersion": "0.2.0",
-  "releaseStatus": "unreleased",
+  "releaseStatus": "released",
   "composition": "compile-time-static-registry",
   "target": "x86_64-unknown-none",
   "bootMode": "uefi",
@@ -117,7 +117,7 @@
   "workflows": {
     "ci": ".github/workflows/ci.yml",
     "release": ".github/workflows/release.yml",
-    "releaseProvenanceStatus": "unverified-until-the-tagged-workflow-attests-and-verifies-every-v0.2-asset"
+    "releaseProvenanceStatus": "must-be-verified-by-the-tagged-workflow-and-independent-download-checks-for-every-v0.2-asset"
   },
   "flows": {
     "build": [

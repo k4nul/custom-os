@@ -1,8 +1,8 @@
 # Quickstart
 
-This guide targets the unreleased v0.2 command surface. A command appearing in
-help or source is not evidence that its strict integration gate passed; any
-missing, failed, or blocked required check keeps v0.2 unreleased.
+This guide targets the v0.2.0 command surface. A command appearing in help or
+source is not evidence that its strict integration gate passed; use the
+behavior-level checks below for the corresponding claim.
 
 ## 1. Prepare the host
 
@@ -132,7 +132,7 @@ custom-os test --require-qemu
 A successful OS boot requires all configured serial markers and QEMU host exit
 `33`. `module test --host-only` and `custom-os test --host-only` are useful
 compile/host evidence but are not equivalent boot evidence. The v0.2 release is
-blocked until the strict harness behavior passes for both shipped external
+defined to require the strict harness behavior for both shipped external
 examples.
 
 ## 9. Migrate a generated v0.1 project

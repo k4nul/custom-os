@@ -3,10 +3,10 @@
   "kind": "automation_contract",
   "projectId": "custom-os",
   "lifecycle": {
-    "status": "development",
-    "targetRelease": "v0.2.0",
+    "status": "released",
+    "release": "v0.2.0",
     "completionPolicy": "No version field, percentage, file presence, help entry, or declared status proves completion; every required behavior-level gate must pass on the exact release commit.",
-    "unreleasedBlockers": [
+    "releaseFailureConditions": [
       "any missing, failed, blocked, or unrecorded required behavior gate on the exact release commit",
       "missing baseline, external-module, or migrated-project QEMU markers and host exit 33",
       "missing normalized-staging project comparison or separately normalized release-archive comparison",
@@ -71,18 +71,18 @@
         "custom-os module test examples/external-modules/greeting --require-qemu",
         "custom-os module test examples/external-modules/audit-stats --require-qemu"
       ],
-      "status": "required-before-v0.2-release",
+      "status": "required-for-v0.2-release",
       "proves": "source policy, compile, registry, kernel, and expected-marker integration"
     },
     {
       "id": "locked-offline-git",
-      "status": "required-before-v0.2-release",
+      "status": "required-for-v0.2-release",
       "proves": "tag, branch, and exact revision resolve to one locked commit; populated cache builds with network denied and missing cache fails"
     },
     {
       "id": "migration-v0-1",
       "commands": ["custom-os migrate --check", "custom-os migrate"],
-      "status": "required-before-v0.2-release",
+      "status": "required-for-v0.2-release",
       "proves": "immutable v0.1 generated fixture preview/apply/idempotence, backups, lock, diff, build, and QEMU behavior"
     },
     {
@@ -97,7 +97,7 @@
     },
     {
       "id": "external-qemu",
-      "status": "required-before-v0.2-release",
+      "status": "required-for-v0.2-release",
       "projects": [
         "examples/developer-external-greeting",
         "examples/agentic-external-audit"
@@ -107,7 +107,7 @@
     {
       "id": "release-supply-chain",
       "workflow": ".github/workflows/release.yml",
-      "status": "required-before-v0.2-release",
+      "status": "required-for-v0.2-release",
       "proves": "separately normalized release packaging, complete nonempty shipped-component SBOMs, checksums, per-asset OIDC attestations, draft gating, and fresh-download verification for the exact tag commit"
     }
   ],

@@ -21,7 +21,7 @@ The product promise is deliberately testable:
 6. Independent `no_std` modules can be inspected, installed from path or HTTPS
    Git, locked by commit/content, cached for offline use, and statically linked.
 
-Version 0.2 is under development and still supports only x86_64, UEFI, QEMU, a
+Version 0.2.0 supports only x86_64, UEFI, QEMU, a
 single kernel address space, compile-time modules, an in-memory filesystem, and
 in-kernel commands. The external SDK is source-level, not a binary ABI.
 Third-party code may be untrusted before review, but selecting it admits
