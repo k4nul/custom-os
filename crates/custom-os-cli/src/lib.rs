@@ -5,7 +5,7 @@ mod project;
 
 use std::ffi::OsString;
 
-use clap::Parser;
+use clap::{Parser, error::ErrorKind};
 
 pub use cli::Cli;
 
@@ -23,7 +23,21 @@ where
 {
     let mut command_line = vec![OsString::from("custom-os")];
     command_line.extend(arguments);
-    let cli = Cli::try_parse_from(command_line).map_err(|error| error.to_string())?;
+    let cli = match Cli::try_parse_from(command_line) {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            error
+                .print()
+                .map_err(|print_error| format!("cannot print command help: {print_error}"))?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     commands::execute(cli)
 }
 
@@ -42,5 +56,12 @@ mod tests {
         let cli = Cli::try_parse_from(["custom-os", "--version"]);
         let error = cli.unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+    }
+
+    #[test]
+    fn help_and_version_are_successful_cli_requests() {
+        assert!(run_from([OsString::from("--help")]).is_ok());
+        assert!(run_from([OsString::from("build"), OsString::from("--help")]).is_ok());
+        assert!(run_from([OsString::from("--version")]).is_ok());
     }
 }
