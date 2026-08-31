@@ -67,7 +67,9 @@ jobs:
           --component clippy,llvm-tools-preview,rust-src,rustfmt
           --target x86_64-unknown-none,x86_64-unknown-uefi
       - name: Populate Cargo cache with network access
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo build --locked -p custom-os-cli
       - name: Create immutable v0.1 migration fixture with network access
         run: |
           legacy_framework="$RUNNER_TEMP/custom-os-v0.1.0"

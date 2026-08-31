@@ -62,7 +62,9 @@ jobs:
           --component llvm-tools-preview,rust-src
           --target x86_64-unknown-none,x86_64-unknown-uefi
       - name: Populate Cargo cache with network access
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo build --locked -p custom-os-cli
       - name: Stage profile and generate its lock
         env:
           CARGO_NET_OFFLINE: "true"
@@ -113,6 +115,7 @@ jobs:
       - name: Populate Cargo and Git caches with network access
         run: |
           cargo fetch --locked
+          cargo build --locked -p custom-os-cli
           profile_root="$RUNNER_TEMP/git-source-profile"
           mkdir -p "$profile_root"
           cp -R examples/developer/. "$profile_root/"
@@ -156,7 +159,9 @@ jobs:
           --component llvm-tools-preview,rust-src
           --target x86_64-unknown-none,x86_64-unknown-uefi
       - name: Populate Cargo cache with network access
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo build --locked -p custom-os-cli
       - name: Require offline compile, serial markers, and guest success exit
         env:
           CARGO_NET_OFFLINE: "true"
@@ -183,7 +188,9 @@ jobs:
           --component llvm-tools-preview,rust-src
           --target x86_64-unknown-none,x86_64-unknown-uefi
       - name: Populate Cargo cache with network access
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo build --locked -p custom-os-cli
       - name: Compare two clean offline builds
         env:
           CARGO_NET_OFFLINE: "true"
@@ -215,7 +222,9 @@ jobs:
           --component llvm-tools-preview,rust-src
           --target x86_64-unknown-none,x86_64-unknown-uefi
       - name: Populate Cargo cache with network access
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo build --locked -p custom-os-cli
       - name: Stage profile and generate its lock
         env:
           CARGO_NET_OFFLINE: "true"
