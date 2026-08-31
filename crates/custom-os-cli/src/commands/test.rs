@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use wait_timeout::ChildExt;
 
-use crate::commands::build::{TOOLCHAIN, build_project};
+use crate::commands::build::{BuildOutput, TOOLCHAIN, build_project};
 use crate::commands::qemu::QemuEnvironment;
 use crate::project::Project;
 
@@ -48,8 +48,16 @@ fn run_host_tests(project: &Project) -> Result<(), String> {
     Ok(())
 }
 
-fn run_boot_smoke(project: &Project, require_qemu: bool) -> Result<(), String> {
+pub(crate) fn run_boot_smoke(project: &Project, require_qemu: bool) -> Result<(), String> {
     let artifact = build_project(project, false)?;
+    run_boot_artifact(project, &artifact, require_qemu)
+}
+
+pub(crate) fn run_boot_artifact(
+    project: &Project,
+    artifact: &BuildOutput,
+    require_qemu: bool,
+) -> Result<(), String> {
     let environment = match QemuEnvironment::discover(&project.config.qemu, &project.root) {
         Ok(environment) => environment,
         Err(error) if !require_qemu && std::env::var_os("CUSTOM_OS_REQUIRE_QEMU").is_none() => {

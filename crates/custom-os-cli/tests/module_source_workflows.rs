@@ -180,3 +180,29 @@ fn verify_requires_a_lock_even_for_builtin_only_projects() {
     ModuleLock::load(&project.join(LOCK_FILE)).unwrap();
     run(&project, &["module", "verify", "serial"]).unwrap();
 }
+
+#[test]
+fn external_module_test_builds_an_isolated_locked_harness_offline() {
+    let temporary = tempfile::tempdir().unwrap();
+    custom_os_cli::run_from([
+        OsString::from("--project"),
+        temporary.path().as_os_str().to_owned(),
+        OsString::from("module"),
+        OsString::from("new"),
+        OsString::from("compatibility-sample"),
+        OsString::from("--external"),
+    ])
+    .unwrap();
+    let module = temporary.path().join("compatibility-sample");
+
+    custom_os_cli::run_from([
+        OsString::from("--project"),
+        temporary.path().as_os_str().to_owned(),
+        OsString::from("module"),
+        OsString::from("test"),
+        module.as_os_str().to_owned(),
+        OsString::from("--offline"),
+        OsString::from("--host-only"),
+    ])
+    .unwrap();
+}

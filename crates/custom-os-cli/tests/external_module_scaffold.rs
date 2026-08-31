@@ -74,6 +74,7 @@ fn external_flag_creates_an_independent_schema_2_module() {
     assert!(source.contains("#![no_std]"));
     assert!(source.contains("InitializationContext"));
     assert!(source.contains("pub const REGISTRATION"));
+    assert!(source.contains("EXTERNAL MODULE READY: metrics-agent"));
     assert!(source.contains("hello from metrics-agent"));
     assert!(!source.contains("module_api"));
 

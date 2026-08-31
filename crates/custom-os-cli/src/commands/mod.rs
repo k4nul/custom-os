@@ -5,6 +5,7 @@ mod doctor;
 mod graph;
 mod io;
 mod migrate;
+mod module_test;
 mod modules;
 mod new;
 mod profiles;

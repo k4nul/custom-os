@@ -8,7 +8,7 @@ use custom_os_module_sdk::{
 
 #[allow(clippy::unnecessary_wraps, reason = "ModuleInit requires ModuleResult")]
 fn init(context: &InitializationContext) -> ModuleResult {
-    custom_os_module_sdk::info!(context, "{{MODULE_NAME}} initialized");
+    custom_os_module_sdk::info!(context, "EXTERNAL MODULE READY: {{MODULE_NAME}}");
     Ok(())
 }
 

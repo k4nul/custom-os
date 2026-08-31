@@ -34,6 +34,12 @@ pub fn execute(root: &Path, command: ModuleCommand) -> Result<(), String> {
         ModuleCommand::Fetch { offline } => fetch(root, offline),
         ModuleCommand::Update { name } => update(root, name.as_deref()),
         ModuleCommand::Check { source, offline } => check(root, &source, offline),
+        ModuleCommand::Test {
+            source,
+            offline,
+            host_only,
+            require_qemu,
+        } => super::module_test::execute(root, &source, offline, host_only, require_qemu),
     }
 }
 

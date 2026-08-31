@@ -124,6 +124,19 @@ pub enum ModuleCommand {
         #[arg(long)]
         offline: bool,
     },
+    /// Compile an external module in an isolated OS harness and optionally boot it.
+    Test {
+        source: String,
+        /// Disable network access for source and Cargo resolution.
+        #[arg(long)]
+        offline: bool,
+        /// Build the generated harness but skip its QEMU boot.
+        #[arg(long)]
+        host_only: bool,
+        /// Fail when QEMU or OVMF is unavailable.
+        #[arg(long, conflicts_with = "host_only")]
+        require_qemu: bool,
+    },
 }
 
 #[cfg(test)]
@@ -217,6 +230,27 @@ mod tests {
             } if source == "../greeting"
         ));
 
+        let test = Cli::try_parse_from([
+            "custom-os",
+            "module",
+            "test",
+            "../greeting",
+            "--offline",
+            "--host-only",
+        ])
+        .unwrap();
+        assert!(matches!(
+            test.command,
+            Command::Module {
+                command: ModuleCommand::Test {
+                    source,
+                    offline: true,
+                    host_only: true,
+                    require_qemu: false,
+                },
+            } if source == "../greeting"
+        ));
+
         let graph =
             Cli::try_parse_from(["custom-os", "module", "graph", "--format", "dot"]).unwrap();
         assert!(matches!(
@@ -270,6 +304,20 @@ mod tests {
     fn reproducible_build_rejects_debug_mode() {
         let error =
             Cli::try_parse_from(["custom-os", "build", "--debug", "--reproducible"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn module_test_rejects_required_qemu_when_boot_is_disabled() {
+        let error = Cli::try_parse_from([
+            "custom-os",
+            "module",
+            "test",
+            ".",
+            "--host-only",
+            "--require-qemu",
+        ])
+        .unwrap_err();
         assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 }
