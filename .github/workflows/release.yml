@@ -3,22 +3,62 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v0.2.0"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CUSTOM_OS_FRAMEWORK_ROOT: ${{ github.workspace }}
 
 jobs:
-  release:
+  release_candidate:
+    name: Build and verify release candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
+    outputs:
+      release_version: ${{ steps.release_identity.outputs.release_version }}
+      source_epoch: ${{ steps.release_identity.outputs.source_epoch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           fetch-depth: 0
+      - name: Verify annotated tag and clean source identity
+        id: release_identity
+        run: |
+          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" != tag ]; then
+            echo "release tags must be annotated" >&2
+            exit 1
+          fi
+          tag_commit="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          if [ "$tag_commit" != "$GITHUB_SHA" ]; then
+            echo "tag does not resolve to the workflow source commit" >&2
+            exit 1
+          fi
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "release commit must be the current origin/main commit" >&2
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain=v1 --untracked-files=all)" ]; then
+            echo "release checkout is not clean" >&2
+            exit 1
+          fi
+          release_version="${GITHUB_REF_NAME#v}"
+          source_epoch="$(git show -s --format=%ct "$GITHUB_SHA")"
+          echo "RELEASE_VERSION=$release_version" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$source_epoch" >> "$GITHUB_ENV"
+          echo "release_version=$release_version" >> "$GITHUB_OUTPUT"
+          echo "source_epoch=$source_epoch" >> "$GITHUB_OUTPUT"
+      - name: Configure temporary release paths
+        run: |
+          echo "RELEASE_PROFILES_ROOT=$RUNNER_TEMP/release-profiles" >> "$GITHUB_ENV"
+          echo "XDG_CACHE_HOME=$RUNNER_TEMP/custom-os-cache" >> "$GITHUB_ENV"
       - name: Install QEMU and OVMF
         run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
       - name: Install pinned Rust toolchain
@@ -26,35 +66,280 @@ jobs:
           rustup toolchain install nightly-2026-07-20 --profile minimal
           --component clippy,llvm-tools-preview,rust-src,rustfmt
           --target x86_64-unknown-none,x86_64-unknown-uefi
-      - name: Validate source and metadata
+      - name: Populate Cargo cache with network access
+        run: cargo fetch --locked
+      - name: Create immutable v0.1 migration fixture with network access
+        run: |
+          legacy_framework="$RUNNER_TEMP/custom-os-v0.1.0"
+          git worktree add --detach "$legacy_framework" v0.1.0
+          CUSTOM_OS_FRAMEWORK_ROOT="$legacy_framework" \
+            cargo run --locked --manifest-path "$legacy_framework/Cargo.toml" \
+            -p custom-os-cli -- new migration-fixture \
+            --destination "$RUNNER_TEMP"
+      - name: Resolve HTTPS tag, branch, and revision sources with network access
+        run: |
+          stage_source() {
+            label="$1"
+            selector="$2"
+            profile_root="$RUNNER_TEMP/git-sources/$label"
+            mkdir -p "$profile_root"
+            cp -R examples/developer/. "$profile_root/"
+            source="git+https://github.com/${GITHUB_REPOSITORY}?${selector}&subdir=examples/external-modules/greeting"
+            cargo run --locked -p custom-os-cli -- \
+              --project "$profile_root" module install "$source"
+            cargo run --locked -p custom-os-cli -- \
+              --project "$profile_root" module lock
+            cargo run --locked -p custom-os-cli -- \
+              --project "$profile_root" module verify --all
+          }
+          stage_source tag "tag=$GITHUB_REF_NAME"
+          stage_source branch "branch=main"
+          stage_source revision "rev=$GITHUB_SHA"
+      - name: Validate source, metadata, formatting, lint, and host tests
         run: scripts/validate.sh
-      - name: Require all QEMU smoke tests
-        run: scripts/check-examples.sh --boot
-      - name: Rebuild distributable artifacts
-        run: |
-          scripts/check-examples.sh --build
-          for profile in minimal developer agentic; do
-            cargo run --quiet -p custom-os-cli -- --project "examples/$profile" doctor
-          done
-      - name: Package verified artifacts
-        run: |
-          mkdir -p release
-          for profile in minimal developer agentic; do
-            tar -C "examples/$profile" \
-              -czf "release/custom-os-${profile}-${GITHUB_REF_NAME}.tar.gz" \
-              .custom-os/artifacts \
-              .custom-os/artifact-manifest.json \
-              .custom-os/module-registry.json \
-              .custom-os/active-config.toml
-          done
-          cd release
-          sha256sum *.tar.gz > SHA256SUMS
-      - name: Publish GitHub release
+      - name: Test release packaging and verification tools
         env:
-          GH_TOKEN: ${{ github.token }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: tests/run-release-tools.sh
+      - name: Verify locked Git sources and missing-cache failure offline
+        env:
+          CARGO_NET_OFFLINE: "true"
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --generate-notes
+          for selector in tag branch revision; do
+            profile_root="$RUNNER_TEMP/git-sources/$selector"
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" module fetch --offline
+          done
+          profile_root="$RUNNER_TEMP/git-sources/revision"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" build --locked --offline --reproducible
+          mkdir -p "$RUNNER_TEMP/empty-cache"
+          if XDG_CACHE_HOME="$RUNNER_TEMP/empty-cache" \
+            cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" module fetch --offline; then
+            echo "offline Git fetch unexpectedly succeeded with an empty cache" >&2
+            exit 1
           fi
+      - name: Stage baseline release profiles and generate locks
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          for profile in minimal developer agentic; do
+            profile_root="$RELEASE_PROFILES_ROOT/$profile"
+            mkdir -p "$profile_root"
+            cp -R "examples/$profile/." "$profile_root/"
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" module lock
+          done
+      - name: Require baseline QEMU gates from staged profiles
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          for profile in minimal developer agentic; do
+            profile_root="$RELEASE_PROFILES_ROOT/$profile"
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" build --locked --offline --reproducible
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" test --boot-only --require-qemu
+          done
+      - name: Require external fixture QEMU gates from staged profiles
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          fixture_root="$RUNNER_TEMP/external-qemu"
+          mkdir -p "$fixture_root"
+          cp -R examples/external-modules "$fixture_root/"
+          for profile in developer-external-greeting agentic-external-audit; do
+            profile_root="$fixture_root/$profile"
+            mkdir -p "$profile_root"
+            cp -R "examples/$profile/." "$profile_root/"
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" module lock
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" build --locked --offline --reproducible
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" test --boot-only --require-qemu
+          done
+      - name: Require external module compatibility harnesses offline
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          for source in greeting audit-stats; do
+            cargo run --locked --offline -p custom-os-cli -- module test \
+              "examples/external-modules/$source" --offline --require-qemu
+          done
+      - name: Preview, apply, and boot the v0.1 migration fixture
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          project_root="$RUNNER_TEMP/migration-fixture"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$project_root" migrate --check
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$project_root" migrate
+          find "$project_root" -type f -print0 | LC_ALL=C sort -z | \
+            xargs -0 sha256sum > "$RUNNER_TEMP/migration-before.sha256"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$project_root" migrate
+          find "$project_root" -type f -print0 | LC_ALL=C sort -z | \
+            xargs -0 sha256sum > "$RUNNER_TEMP/migration-after.sha256"
+          cmp "$RUNNER_TEMP/migration-before.sha256" \
+            "$RUNNER_TEMP/migration-after.sha256"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$project_root" migrate --check
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$project_root" module verify --all
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$project_root" build --locked --offline --reproducible
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$project_root" test --boot-only --require-qemu
+      - name: Compare two clean builds of each baseline profile
+        env:
+          CARGO_NET_OFFLINE: "true"
+          CUSTOM_OS_REPRODUCIBLE_BUILD_SLOT: ${{ runner.temp }}/reproducible-build-slot
+        run: |
+          for profile in minimal developer agentic; do
+            cargo xtask compare-builds "examples/$profile"
+          done
+      - name: Rebuild ordinary distributable profile artifacts
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          for profile in minimal developer agentic; do
+            profile_root="$RELEASE_PROFILES_ROOT/$profile"
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" build --locked --offline --reproducible
+            cargo run --locked --offline -p custom-os-cli -- \
+              --project "$profile_root" doctor
+          done
+      - name: Package and compare normalized release assets
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          repeat_dir="$RUNNER_TEMP/release-repeat"
+          python3 scripts/package-release.py \
+            --repository-root . \
+            --profiles-root "$RELEASE_PROFILES_ROOT" \
+            --output-dir release \
+            --version "$RELEASE_VERSION" \
+            --tag "$GITHUB_REF_NAME" \
+            --source-commit "$GITHUB_SHA" \
+            --source-epoch "$SOURCE_DATE_EPOCH"
+          python3 scripts/package-release.py \
+            --repository-root . \
+            --profiles-root "$RELEASE_PROFILES_ROOT" \
+            --output-dir "$repeat_dir" \
+            --version "$RELEASE_VERSION" \
+            --tag "$GITHUB_REF_NAME" \
+            --source-commit "$GITHUB_SHA" \
+            --source-epoch "$SOURCE_DATE_EPOCH"
+          python3 scripts/verify-release-assets.py \
+            --release-dir release \
+            --version "$RELEASE_VERSION" \
+            --tag "$GITHUB_REF_NAME" \
+            --source-commit "$GITHUB_SHA" \
+            --source-epoch "$SOURCE_DATE_EPOCH"
+          python3 scripts/verify-release-assets.py \
+            --release-dir "$repeat_dir" \
+            --version "$RELEASE_VERSION" \
+            --tag "$GITHUB_REF_NAME" \
+            --source-commit "$GITHUB_SHA" \
+            --source-epoch "$SOURCE_DATE_EPOCH"
+          for asset in release/*; do
+            cmp "$asset" "$repeat_dir/$(basename "$asset")"
+          done
+      - name: Upload verified release candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Attest and publish verified draft
+    needs: release_candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ needs.release_candidate.outputs.release_version }}
+      SOURCE_DATE_EPOCH: ${{ needs.release_candidate.outputs.source_epoch }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+      - name: Download verified release candidate
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: release
+      - name: Reverify candidate after artifact transfer
+        run: >-
+          python3 scripts/verify-release-assets.py
+          --release-dir release
+          --version "$RELEASE_VERSION"
+          --tag "$GITHUB_REF_NAME"
+          --source-commit "$GITHUB_SHA"
+          --source-epoch "$SOURCE_DATE_EPOCH"
+      - name: Create a new draft without replacing an existing release
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists; refusing to replace it" >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --generate-notes \
+            --title "$GITHUB_REF_NAME"
+      - name: Upload assets to the draft without clobbering
+        run: >-
+          gh release upload "$GITHUB_REF_NAME" release/*
+          --repo "$GITHUB_REPOSITORY"
+      - name: Attest every release asset
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
+        with:
+          subject-path: release/*
+      - name: Verify generated attestations with release constraints
+        run: |
+          for asset in release/*; do
+            gh attestation verify "$asset" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" \
+              --source-digest "$GITHUB_SHA"
+          done
+      - name: Redownload and verify the exact draft assets
+        run: |
+          download_dir="$RUNNER_TEMP/downloaded-release"
+          mkdir "$download_dir"
+          gh release download "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$download_dir"
+          python3 scripts/verify-release-assets.py \
+            --release-dir "$download_dir" \
+            --version "$RELEASE_VERSION" \
+            --tag "$GITHUB_REF_NAME" \
+            --source-commit "$GITHUB_SHA" \
+            --source-epoch "$SOURCE_DATE_EPOCH"
+          for asset in release/*; do
+            downloaded="$download_dir/$(basename "$asset")"
+            cmp "$asset" "$downloaded"
+            gh attestation verify "$downloaded" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" \
+              --source-digest "$GITHUB_SHA"
+          done
+      - name: Publish the verified draft
+        run: >-
+          gh release edit "$GITHUB_REF_NAME"
+          --repo "$GITHUB_REPOSITORY"
+          --draft=false

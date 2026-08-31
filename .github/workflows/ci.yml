@@ -11,6 +11,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  CUSTOM_OS_FRAMEWORK_ROOT: ${{ github.workspace }}
 
 jobs:
   host:
@@ -18,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - name: Install pinned Rust toolchain
         run: >-
           rustup toolchain install nightly-2026-07-20 --profile minimal
@@ -38,51 +39,115 @@ jobs:
           --target x86_64-unknown-none -- -D warnings
       - name: Run host tests
         run: cargo test --workspace --all-targets
+      - name: Test release packaging and verification tools
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: tests/run-release-tools.sh
       - name: Validate every example graph
         run: scripts/check-examples.sh --graph
 
   example-builds:
     name: Build ${{ matrix.profile }} image
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         profile: [minimal, developer, agentic]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - name: Install pinned Rust toolchain
         run: >-
           rustup toolchain install nightly-2026-07-20 --profile minimal
           --component llvm-tools-preview,rust-src
           --target x86_64-unknown-none,x86_64-unknown-uefi
-      - name: Build kernel and UEFI image
-        run: >-
-          cargo run --locked -p custom-os-cli --
-          --project examples/${{ matrix.profile }} build
+      - name: Populate Cargo cache with network access
+        run: cargo fetch --locked
+      - name: Stage profile and generate its lock
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          profile_root="$RUNNER_TEMP/profiles/${{ matrix.profile }}"
+          mkdir -p "$profile_root"
+          cp -R "examples/${{ matrix.profile }}/." "$profile_root/"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" module lock
+      - name: Build locked profile offline and reproducibly
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          profile_root="$RUNNER_TEMP/profiles/${{ matrix.profile }}"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" build --locked --offline --reproducible
       - name: Upload build evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ matrix.profile }}-build
           path: |
-            examples/${{ matrix.profile }}/.custom-os/artifacts/
-            examples/${{ matrix.profile }}/.custom-os/artifact-manifest.json
-            examples/${{ matrix.profile }}/.custom-os/module-registry.json
-            examples/${{ matrix.profile }}/.custom-os/active-config.toml
+            ${{ runner.temp }}/profiles/${{ matrix.profile }}/custom-os.lock
+            ${{ runner.temp }}/profiles/${{ matrix.profile }}/.custom-os/artifacts/
+            ${{ runner.temp }}/profiles/${{ matrix.profile }}/.custom-os/artifact-manifest.json
+            ${{ runner.temp }}/profiles/${{ matrix.profile }}/.custom-os/module-registry.json
+            ${{ runner.temp }}/profiles/${{ matrix.profile }}/.custom-os/active-config.toml
           if-no-files-found: error
           include-hidden-files: true
 
-  qemu-smoke:
-    name: QEMU smoke ${{ matrix.profile }}
-    needs: [host, example-builds]
+  git-source:
+    name: HTTPS source lock and offline build
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
+    env:
+      SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+      SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+      - name: Configure temporary module cache
+        run: echo "XDG_CACHE_HOME=$RUNNER_TEMP/custom-os-cache" >> "$GITHUB_ENV"
+      - name: Install pinned Rust toolchain
+        run: >-
+          rustup toolchain install nightly-2026-07-20 --profile minimal
+          --component llvm-tools-preview,rust-src
+          --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Populate Cargo and Git caches with network access
+        run: |
+          cargo fetch --locked
+          profile_root="$RUNNER_TEMP/git-source-profile"
+          mkdir -p "$profile_root"
+          cp -R examples/developer/. "$profile_root/"
+          source="git+https://github.com/${SOURCE_REPOSITORY}?rev=${SOURCE_COMMIT}&subdir=examples/external-modules/greeting"
+          cargo run --locked -p custom-os-cli -- \
+            --project "$profile_root" module install "$source"
+          cargo run --locked -p custom-os-cli -- \
+            --project "$profile_root" module lock
+      - name: Verify the cache and build with network disabled
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          profile_root="$RUNNER_TEMP/git-source-profile"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" module fetch --offline
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" build --locked --offline --reproducible
+          mkdir -p "$RUNNER_TEMP/empty-cache"
+          if XDG_CACHE_HOME="$RUNNER_TEMP/empty-cache" \
+            cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" module fetch --offline; then
+            echo "offline Git fetch unexpectedly succeeded with an empty cache" >&2
+            exit 1
+          fi
+
+  external-modules:
+    name: External module ${{ matrix.module }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        profile: [minimal, developer, agentic]
+        module: [greeting, audit-stats]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - name: Install QEMU and OVMF
         run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
       - name: Install pinned Rust toolchain
@@ -90,9 +155,87 @@ jobs:
           rustup toolchain install nightly-2026-07-20 --profile minimal
           --component llvm-tools-preview,rust-src
           --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Populate Cargo cache with network access
+        run: cargo fetch --locked
+      - name: Require offline compile, serial markers, and guest success exit
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: >-
+          cargo run --locked --offline -p custom-os-cli -- module test
+          examples/external-modules/${{ matrix.module }}
+          --offline --require-qemu
+
+  reproducibility:
+    name: Reproduce ${{ matrix.profile }} twice
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [minimal, developer, agentic]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+      - name: Install pinned Rust toolchain
+        run: >-
+          rustup toolchain install nightly-2026-07-20 --profile minimal
+          --component llvm-tools-preview,rust-src
+          --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Populate Cargo cache with network access
+        run: cargo fetch --locked
+      - name: Compare two clean offline builds
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: >-
+          CUSTOM_OS_REPRODUCIBLE_BUILD_SLOT="$RUNNER_TEMP/reproducible-build-slot"
+          cargo xtask compare-builds examples/${{ matrix.profile }}
+
+  qemu-smoke:
+    name: QEMU smoke ${{ matrix.profile }}
+    needs: [host, example-builds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile:
+          - minimal
+          - developer
+          - agentic
+          - developer-external-greeting
+          - agentic-external-audit
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Install pinned Rust toolchain
+        run: >-
+          rustup toolchain install nightly-2026-07-20 --profile minimal
+          --component llvm-tools-preview,rust-src
+          --target x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Populate Cargo cache with network access
+        run: cargo fetch --locked
+      - name: Stage profile and generate its lock
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          profile_root="$RUNNER_TEMP/profiles/${{ matrix.profile }}"
+          mkdir -p "$profile_root"
+          cp -R "examples/${{ matrix.profile }}/." "$profile_root/"
+          case "${{ matrix.profile }}" in
+            *-external-*)
+              cp -R examples/external-modules "$RUNNER_TEMP/profiles/"
+              ;;
+          esac
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" module lock
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" build --locked --offline --reproducible
       - name: Require serial markers and guest success exit
         env:
-          CUSTOM_OS_REQUIRE_QEMU: 1
-        run: >-
-          cargo run --locked -p custom-os-cli --
-          --project examples/${{ matrix.profile }} test
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          profile_root="$RUNNER_TEMP/profiles/${{ matrix.profile }}"
+          cargo run --locked --offline -p custom-os-cli -- \
+            --project "$profile_root" test --boot-only --require-qemu
