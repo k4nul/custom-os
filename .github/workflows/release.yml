@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v0.2.0"
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
@@ -29,20 +30,37 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           fetch-depth: 0
-      - name: Verify annotated tag and clean source identity
+      - name: Verify immutable remote tag and clean source identity
         id: release_identity
         run: |
-          if [ "$(git cat-file -t "$GITHUB_REF_NAME")" != tag ]; then
+          if [ "$GITHUB_REF" != "refs/tags/v0.2.0" ] || \
+            [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "release workflow requires the exact v0.2.0 tag ref" >&2
+            exit 1
+          fi
+          remote_tag_ref="refs/tags/$GITHUB_REF_NAME"
+          verified_tag_ref="refs/tags/custom-os-verified-$GITHUB_REF_NAME"
+          remote_tag_object="$(
+            git ls-remote --refs origin "$remote_tag_ref" | awk 'NR == 1 { print $1 }'
+          )"
+          if ! printf '%s\n' "$remote_tag_object" | \
+            grep -Eq '^[0-9a-f]{40}$'; then
+            echo "cannot resolve one immutable remote release tag object" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin "$remote_tag_ref:$verified_tag_ref"
+          if [ "$(git rev-parse "$verified_tag_ref")" != "$remote_tag_object" ] || \
+            [ "$(git cat-file -t "$verified_tag_ref")" != tag ]; then
             echo "release tags must be annotated" >&2
             exit 1
           fi
-          tag_commit="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
+          tag_commit="$(git rev-list -n 1 "$verified_tag_ref")"
           if [ "$tag_commit" != "$GITHUB_SHA" ]; then
             echo "tag does not resolve to the workflow source commit" >&2
             exit 1
           fi
-          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
-            echo "release commit must be the current origin/main commit" >&2
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "release commit must be on the current origin/main history" >&2
             exit 1
           fi
           if [ -n "$(git status --porcelain=v1 --untracked-files=all)" ]; then
