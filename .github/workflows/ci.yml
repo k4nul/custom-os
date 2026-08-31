@@ -230,7 +230,10 @@ jobs:
           CARGO_NET_OFFLINE: "true"
         run: |
           profile_root="$RUNNER_TEMP/profiles/${{ matrix.profile }}"
+          base_profile="${{ matrix.profile }}"
+          base_profile="${base_profile%%-external-*}"
           mkdir -p "$profile_root"
+          cp -R "examples/$base_profile/." "$profile_root/"
           cp -R "examples/${{ matrix.profile }}/." "$profile_root/"
           case "${{ matrix.profile }}" in
             *-external-*)

@@ -153,7 +153,9 @@ jobs:
           cp -R examples/external-modules "$fixture_root/"
           for profile in developer-external-greeting agentic-external-audit; do
             profile_root="$fixture_root/$profile"
+            base_profile="${profile%%-external-*}"
             mkdir -p "$profile_root"
+            cp -R "examples/$base_profile/." "$profile_root/"
             cp -R "examples/$profile/." "$profile_root/"
             cargo run --locked --offline -p custom-os-cli -- \
               --project "$profile_root" module lock
